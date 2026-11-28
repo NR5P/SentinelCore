@@ -1,0 +1,129 @@
+#!/bin/bash
+# Starts the wall-kiosk Chromium once the Pi is ready, keeps it running, and
+# recovers it when a cold boot leaves the screen white.
+#
+# Why: on a cold boot Chromium takes ~35 s to start from the SD card, its
+# network service crashes as it comes up ("Network service crashed or was
+# terminated") and the first page load is lost: the tab holds the dashboard URL
+# with no document, a pure white screen. Relaunching later always works, and
+# waiting for Wi-Fi/clock/dashboard before launching did not prevent it. So:
+#   1. wait for the clock sync and the dashboard before launching,
+#   2. fix_stalled_tab: a dashboard tab with an empty title for ~16 s is
+#      reopened in a fresh tab via DevTools (port 9222, loopback only),
+#   3. watch_white: backstop, two solid-white screen grabs in a row kill
+#      Chromium, and the loop below relaunches it (also on any crash/exit).
+# Logs: $XDG_RUNTIME_DIR/kiosk-launch.log and ~/.local/state/kiosk-launch.log.
+# DevTools refuses the default profile, so the kiosk uses ~/.config/chromium-kiosk.
+#
+# KIOSK_DASHBOARD comes from autostart (e.g. https://192.168.1.50:3443).
+
+URL="${KIOSK_DASHBOARD:?set KIOSK_DASHBOARD in ~/.config/labwc/autostart}/?kiosk=1&screenoff=300"
+CA="$HOME/.config/sentinelcore/ca.crt"
+RUN="${XDG_RUNTIME_DIR:-/tmp}"
+LOG="$RUN/kiosk-launch.log"
+PERSIST="$HOME/.local/state/kiosk-launch.log"   # survives reboots
+mkdir -p "$(dirname "$PERSIST")"
+
+log() { echo "$(date '+%F %T') $*" | tee -a "$PERSIST" >> "$LOG"; }
+
+wait_ready() {
+  for i in $(seq 1 90); do
+    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && { log "clock synced after ${i}s"; break; }
+    sleep 1
+  done
+  for i in $(seq 1 150); do
+    if [ -f "$CA" ]; then
+      curl -s -o /dev/null --max-time 3 --cacert "$CA" "$URL" && { log "dashboard up after ~$((i*2))s"; break; }
+    else
+      curl -s -o /dev/null --max-time 3 -k "$URL" && { log "dashboard up after ~$((i*2))s"; break; }
+    fi
+    sleep 2
+  done
+  sleep 3
+}
+
+page_info() {
+  curl -s --max-time 3 http://127.0.0.1:9222/json 2>/dev/null \
+    | tr -d '\n' | grep -oE '"(title|type|url)": *"[^"]*"' | tr '\n' ' '
+}
+
+# The cold-boot failure: the dashboard tab is left with the URL set but no
+# document (title ""). Spot that via DevTools and open the dashboard in a fresh
+# tab (closing the dead one) — seconds, instead of a full relaunch.
+fix_stalled_tab() {
+  local pid=$1 empty=0
+  for t in $(seq 1 60); do               # up to ~2 min after launch
+    kill -0 "$pid" 2>/dev/null || return
+    json=$(curl -s --max-time 2 http://127.0.0.1:9222/json 2>/dev/null | tr -d '\n')
+    if [ -n "$json" ]; then
+      # first "page" target: id, title, type come in that order in /json
+      page=$(echo "$json" | grep -oE '"id": *"[A-F0-9]+", *"title": *"[^"]*", *"type": *"page"' | head -1)
+      id=$(echo "$page" | sed -E 's/.*"id": *"([A-F0-9]+)".*/\1/')
+      title=$(echo "$page" | sed -E 's/.*"title": *"([^"]*)".*/\1/')
+      if [ "$title" = "SENTINEL_CORE" ]; then
+        log "dashboard tab loaded (${t}x2s after launch)"; return
+      fi
+      if [ -n "$id" ] && [ -z "$title" ]; then
+        empty=$((empty+1))
+        if [ $empty -ge 8 ]; then           # ~16 s with an empty document
+          log "dashboard tab stalled (empty title) -> reopening it"
+          curl -s --max-time 5 -X PUT "http://127.0.0.1:9222/json/new?${URL//&/%26}" > /dev/null
+          sleep 1
+          curl -s --max-time 5 "http://127.0.0.1:9222/json/close/$id" > /dev/null
+          empty=0
+        fi
+      else
+        empty=0
+      fi
+    fi
+    sleep 2
+  done
+}
+
+# Watch the screen for 3 minutes after a launch; two white checks in a row
+# (15 s apart) = stuck, so kill Chromium and let the loop relaunch it.
+watch_white() {
+  local pid=$1 strikes=0
+  sleep 30
+  for t in $(seq 1 10); do
+    kill -0 "$pid" 2>/dev/null || return
+    frac=$("$HOME/.local/bin/kiosk-white-check"); rc=$?
+    if [ $rc -eq 0 ]; then
+      strikes=$((strikes+1))
+      log "screen white ($frac) strike $strikes; page: $(page_info)"
+      if [ $strikes -ge 2 ]; then
+        log "white screen -> restarting chromium"
+        kill "$pid"
+        return
+      fi
+    else
+      [ $t -eq 1 ] && log "screen ok ($frac white); page: $(page_info)"
+      strikes=0
+    fi
+    sleep 15
+  done
+}
+
+# Stop the kiosk with: kill $(cat $XDG_RUNTIME_DIR/kiosk-launch.pid); kill $(pgrep -o -x chromium)
+echo $$ > "$RUN/kiosk-launch.pid"
+log "kiosk-launch starting (boot $(cut -c1-8 /proc/sys/kernel/random/boot_id), up $(cut -d' ' -f1 /proc/uptime)s)"
+wait_ready
+while true; do
+  log "starting chromium"
+  chromium --lang=en-US --force-device-scale-factor=1.25 --password-store=basic \
+    --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 \
+    --disable-accelerated-video-decode --kiosk --noerrdialogs --no-first-run \
+    --user-data-dir="$HOME/.config/chromium-kiosk" \
+    --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
+    "$URL" >> "$RUN/kiosk-chromium.log" 2>&1 &
+  cpid=$!
+  fix_stalled_tab "$cpid" &
+  spid=$!
+  watch_white "$cpid" &
+  wpid=$!
+  wait "$cpid"
+  log "chromium exited ($?), restarting in 5 s"
+  kill "$wpid" "$spid" 2>/dev/null
+  sleep 5
+  wait_ready
+done

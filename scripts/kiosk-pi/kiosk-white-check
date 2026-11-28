@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Exit 0 if the kiosk screen is (almost) solid white, 1 if not, 2 if grim failed.
+
+Grabs the real Wayland output with grim (what the person at the wall sees,
+backlight aside) as a small PPM and counts near-white pixels.
+"""
+import subprocess, sys
+
+try:
+    raw = subprocess.run(["grim", "-t", "ppm", "-s", "0.125", "-"],
+                         capture_output=True, timeout=10).stdout
+except Exception:
+    sys.exit(2)
+if not raw.startswith(b"P6"):
+    sys.exit(2)
+# P6\n<w> <h>\n<max>\n<data> (no comments from grim)
+parts = raw.split(b"\n", 3)
+w, h = map(int, parts[1].split())
+data = parts[3]
+n = w * h
+white = sum(1 for i in range(0, n * 3, 3)
+            if data[i] >= 235 and data[i + 1] >= 235 and data[i + 2] >= 235)
+frac = white / max(n, 1)
+print(f"{frac:.3f}")
+sys.exit(0 if frac > 0.97 else 1)
