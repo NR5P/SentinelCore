@@ -84,11 +84,11 @@ public sealed class TriggerZoneMonitor(
     private readonly string _imagesRoot = ResolveImagesRoot(configuration, environment);
     private readonly ConcurrentDictionary<Guid, DetectionSession> _sessions = new();
 
-    // Cameras whose derived low-resolution stream turned out not to exist. Learned the only way
-    // available without probing every camera on every start - by watching a session die without
-    // ever producing a frame - and remembered for the life of the process so the restart doesn't
-    // make the same guess again.
-    private readonly ConcurrentDictionary<Guid, bool> _noSubstream = new();
+    // Cameras whose derived low-resolution stream failed to open. Learned the only way available
+    // without probing every camera on every start - by watching a session die without ever
+    // producing a frame - and tried again later rather than remembered forever: a camera's nightly
+    // reboot fails the same way (see SubstreamFallback).
+    private readonly SubstreamFallback _noSubstream = new();
     private CancellationToken _stoppingToken = CancellationToken.None;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -187,8 +187,15 @@ public sealed class TriggerZoneMonitor(
             // until something else happens to restart it.
             var wantsBuffer = WantsSegmentBuffer(config, rewindOptions);
 
+            var now = DateTimeOffset.UtcNow;
+            if (existing.UsedDerivedDetectionUrl && existing.EverDeliveredAFrame)
+                _noSubstream.RecordSuccess(config.CameraId);
+            // A session on the main stream only because the substream once failed: when the wait is
+            // over, restart it so the new session tries the substream again.
+            var retrySubstream = !existing.UsedDerivedDetectionUrl && _noSubstream.DueForRetry(config.CameraId, now);
+
             if (ConfigsEquivalent(existing.Config, config) && existing.WantsSegmentBuffer == wantsBuffer
-                && !existing.Process.HasExited && !stalled)
+                && !existing.Process.HasExited && !stalled && !retrySubstream)
             {
                 // Nothing to restart, but the rolling buffer still needs trimming or it would grow
                 // without bound.
@@ -212,6 +219,11 @@ public sealed class TriggerZoneMonitor(
 
             if (hadExited)
                 LogExit(config.CameraId, stderrTail);
+            else if (retrySubstream)
+                logger.LogInformation(
+                    "Trigger zone detection for camera {CameraId} has been on the main stream since its " +
+                    "low-resolution stream failed; restarting it to try the low-resolution stream again.",
+                    config.CameraId);
             else if (stalled)
                 logger.LogWarning(
                     "Trigger zone detection for camera {CameraId} has delivered no frames for {Seconds:F0}s " +
@@ -245,12 +257,12 @@ public sealed class TriggerZoneMonitor(
             if (hadExited && existing.UsedDerivedDetectionUrl && !existing.EverDeliveredAFrame
                 && FfmpegExitReason.IndicatesSubstreamMissing(stderrTail))
             {
-                if (_noSubstream.TryAdd(config.CameraId, true))
-                    logger.LogWarning(
-                        "Camera {CameraId} never delivered a frame on its derived low-resolution stream and ffmpeg " +
-                        "reported \"{Reason}\", so that stream probably isn't enabled on the camera. Falling back to " +
-                        "the main stream for detection.",
-                        config.CameraId, FfmpegExitReason.Describe(stderrTail));
+                var wait = _noSubstream.RecordFailure(config.CameraId, now);
+                logger.LogWarning(
+                    "Camera {CameraId} never delivered a frame on its derived low-resolution stream and ffmpeg " +
+                    "reported \"{Reason}\" - the stream may not be enabled, or the camera may be rebooting. Using " +
+                    "the main stream for detection and trying the low-resolution stream again in {Minutes:F0} minutes.",
+                    config.CameraId, FfmpegExitReason.Describe(stderrTail), wait.TotalMinutes);
             }
 
             // Count this as a failed start unless the session had actually got going. Done after the
@@ -431,7 +443,45 @@ public sealed class TriggerZoneMonitor(
         // extra frames (MultiFrameAnalysis on, and this zone forwards to the alert pipeline);
         // detection rides the substream either way.
         var snapshotFps = multiFrame.Enabled && config.SendToAlerts ? 3 : 1;
-        var detectUrl = _noSubstream.ContainsKey(camera.Id) ? null : TryDeriveDetectionUrl(sourceUrl);
+        var detectUrl = _noSubstream.UseMainStream(camera.Id, DateTimeOffset.UtcNow) ? null : TryDeriveDetectionUrl(sourceUrl);
+        var wantsBuffer = WantsSegmentBuffer(config, rewindOptions);
+        if (wantsBuffer) PruneBufferFor(config, rewindOptions);
+
+        var args = BuildFfmpegArguments(
+            detectUrl, sourceUrl, snapshotFps, LatestSnapshotPath(camera.Id),
+            wantsBuffer ? clips.SegmentPattern(camera.Id) : null);
+
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+
+        var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
+        logger.LogInformation("Started trigger zone detection for camera {CameraId} ({Name}), pid {Pid}", camera.Id, camera.Name, process.Id);
+
+        var cts = new CancellationTokenSource();
+        var session = new DetectionSession(
+            process, config, cts, new MotionDetector(config.ResolvedZones, config.ShadowSensitivity), multiFrame,
+            rewindOptions, wantsBuffer,
+            detectUrl is not null)
+        {
+            StallTimeout = StallTimeoutFor(camera)
+        };
+        return StartedSession(session, camera, config);
+    }
+
+    // Decoder threads for the main (full-resolution) input. ffmpeg's default is one per core plus
+    // frame threading, and every frame thread holds its own set of full-resolution frames: on the
+    // 8-core media box the 4K gate camera's watcher ran 59 threads and ~465 MB. Measured there
+    // 2026-12-01 against the real camera (40 s per run, same command shape): default 464 MB / 44%
+    // of a core, 2 threads 267 MB / 42%, 1 thread 229 MB / 37%. Two rather than one keeps headroom
+    // to stay on the live edge when a 4K stream is also the detection feed (no substream) or on
+    // slower ARM cores (the Jetson Orin Nano, where every MB is shared with the GPU).
+    public const int MainStreamDecoderThreads = 2;
+
+    // The watcher's whole ffmpeg command after the executable. Input 0 feeds detection and input 1
+    // the snapshot and clip buffer when a substream exists; with a single connection all three come
+    // from input 0. segmentPattern null = no clip buffer output.
+    public static List<string> BuildFfmpegArguments(
+        string? detectUrl, string sourceUrl, int snapshotFps, string latestSnapshotPath, string? segmentPattern)
+    {
         var args = new List<string>();
 
         // RTSP-only option: passing it ahead of an http:// source (a Reolink's FLV stream, say)
@@ -443,6 +493,9 @@ public sealed class TriggerZoneMonitor(
             args.AddRange(["-i", detectUrl]);
         }
 
+        // An input option, so it applies to this input's decoder only - the substream keeps
+        // ffmpeg's default, it is small enough not to matter.
+        args.AddRange(["-threads", MainStreamDecoderThreads.ToString()]);
         if (HlsStreamManager.IsRtspUrl(sourceUrl))
             args.AddRange(["-rtsp_transport", "tcp"]);
         args.AddRange(["-i", sourceUrl]);
@@ -482,13 +535,11 @@ public sealed class TriggerZoneMonitor(
             // exits 234 and writes neither output; with it, both are written unchanged.
             "-pix_fmt", "yuvj420p",
             "-update", "1",
-            "-y", LatestSnapshotPath(camera.Id)
+            "-y", latestSnapshotPath
         ]);
 
-        var wantsBuffer = WantsSegmentBuffer(config, rewindOptions);
-        if (wantsBuffer)
+        if (segmentPattern is not null)
         {
-            PruneBufferFor(config, rewindOptions);
             args.AddRange([
                 "-map", $"{mainInput}:v:0",
                 "-map", $"{mainInput}:a?",
@@ -498,23 +549,17 @@ public sealed class TriggerZoneMonitor(
                 "-segment_format", "mpegts",
                 "-reset_timestamps", "1",
                 "-strftime", "1",
-                clips.SegmentPattern(camera.Id)
+                segmentPattern
             ]);
         }
 
-        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        return args;
+    }
 
-        var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
-        logger.LogInformation("Started trigger zone detection for camera {CameraId} ({Name}), pid {Pid}", camera.Id, camera.Name, process.Id);
-
-        var cts = new CancellationTokenSource();
-        var session = new DetectionSession(
-            process, config, cts, new MotionDetector(config.ResolvedZones, config.ShadowSensitivity), multiFrame,
-            rewindOptions, wantsBuffer,
-            detectUrl is not null)
-        {
-            StallTimeout = StallTimeoutFor(camera)
-        };
+    private DetectionSession StartedSession(DetectionSession session, Camera camera, TriggerConfig config)
+    {
+        var process = session.Process;
+        var cts = session.Cts;
 
         // A zone whose polygon has fewer than three points rasterizes to an empty mask, and an
         // empty mask can never contain a blob - that camera is silently blind for as long as the
