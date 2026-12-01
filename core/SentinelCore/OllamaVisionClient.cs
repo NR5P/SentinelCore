@@ -84,6 +84,9 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
             options = new
             {
                 temperature = _options.Temperature,
+                // Must match OllamaChatClient and the provisioner's warm-up, or Ollama reloads
+                // the model between them (see OllamaOptions.ContextLength).
+                num_ctx = _options.ContextLength,
                 num_predict = _options.MaximumOutputTokens,
                 top_k = _options.TopK,
                 top_p = _options.TopP

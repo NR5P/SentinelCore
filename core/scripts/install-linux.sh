@@ -122,6 +122,13 @@ else
     echo "==> Turning off Ollama's RAM prompt cache"
     sudo mkdir -p /etc/systemd/system/ollama.service.d
     printf '[Service]\nEnvironment="LLAMA_ARG_CACHE_RAM=0"\n' | sudo tee /etc/systemd/system/ollama.service.d/cache-ram.conf >/dev/null
+    # Under 12 GB (an 8 GB Jetson Orin Nano, GPU sharing that memory): one model, one request at
+    # a time, 8-bit KV cache. Same as release/dist-install-linux.sh.
+    if (( $(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo) < 12288 )); then
+      echo "==> Low-memory machine: limiting Ollama to one model and an 8-bit KV cache"
+      printf '[Service]\nEnvironment="OLLAMA_MAX_LOADED_MODELS=1"\nEnvironment="OLLAMA_NUM_PARALLEL=1"\nEnvironment="OLLAMA_FLASH_ATTENTION=1"\nEnvironment="OLLAMA_KV_CACHE_TYPE=q8_0"\n' \
+        | sudo tee /etc/systemd/system/ollama.service.d/sentinelcore-low-memory.conf >/dev/null
+    fi
     sudo systemctl daemon-reload
     sudo systemctl restart ollama
   fi

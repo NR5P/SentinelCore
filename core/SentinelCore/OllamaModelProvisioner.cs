@@ -196,7 +196,16 @@ public sealed class OllamaModelProvisioner : BackgroundService
         {
             // No prompt: Ollama loads the model and answers once it is in memory.
             using var response = await _httpClient.PostAsJsonAsync(
-                "api/generate", new { model, keep_alive = _options.CurrentValue.KeepAlive }, ct);
+                "api/generate",
+                new
+                {
+                    model,
+                    keep_alive = _options.CurrentValue.KeepAlive,
+                    // Same num_ctx the alerts send, so the first alert finds this copy ready
+                    // instead of reloading it at a different context size.
+                    options = new { num_ctx = _options.CurrentValue.ContextLength }
+                },
+                ct);
             var body = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)
             {

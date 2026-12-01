@@ -133,9 +133,13 @@ public static class OllamaModelEndpoints
     // Vision models worth offering on a machine with no GPU, fastest first. Measured on an i7-6700
     // with 22 real snapshots (2026-10-19): accuracy was within a couple of images of each other, so
     // speed is what separates them. Sizes are Ollama's download sizes for these exact tags.
+    // qwen3.5:4b joined 2026-12-01: on the gate camera's 17 hardest photos it was the only small
+    // model to catch all 5 real arrivals (gemma4:e4b caught 3), and at 3.3 GB it is the one picked
+    // for the 8 GB Jetson Orin Nano, where e4b doesn't fit.
     public static readonly IReadOnlyList<RecommendedModel> RecommendedVisionModels =
     [
         new("gemma4:e2b-it-qat", "4.3 GB", "fastest - recommended"),
+        new("qwen3.5:4b-q4_K_M", "3.3 GB", "best at the gate - recommended for 8 GB machines such as a Jetson"),
         new("gemma4:e4b-it-qat", "6.1 GB", "about 1.7x slower, fewest false alarms"),
         new("gemma3:4b", "3.3 GB", "the previous default, about 2x slower"),
         new("qwen3-vl:4b-instruct", "3.3 GB", "about 3x slower"),

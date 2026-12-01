@@ -15,12 +15,18 @@ public sealed class OllamaChatClient : IOllamaChatClient
 {
     private readonly HttpClient _httpClient;
     private readonly IOptionsMonitor<TelegramChatOptions> _optionsMonitor;
+    private readonly IOptionsMonitor<OllamaOptions> _ollamaOptions;
     private readonly ILogger<OllamaChatClient> _logger;
 
-    public OllamaChatClient(HttpClient httpClient, IOptionsMonitor<TelegramChatOptions> options, ILogger<OllamaChatClient> logger)
+    public OllamaChatClient(
+        HttpClient httpClient,
+        IOptionsMonitor<TelegramChatOptions> options,
+        IOptionsMonitor<OllamaOptions> ollamaOptions,
+        ILogger<OllamaChatClient> logger)
     {
         _httpClient = httpClient;
         _optionsMonitor = options;
+        _ollamaOptions = ollamaOptions;
         _logger = logger;
     }
 
@@ -37,8 +43,13 @@ public sealed class OllamaChatClient : IOllamaChatClient
             // otherwise, silently truncating whatever doesn't fit - confirmed the hard way once
             // the system prompt started including the full app documentation alongside the
             // event log: the model answered from the docs alone, having quietly lost the event
-            // log entirely. This gives real headroom for both at once.
-            options = new { num_ctx = 16384 },
+            // log entirely. The size is the shared Ollama:ContextLength, never a value of its
+            // own: a different num_ctx than the camera alerts use makes Ollama reload the model
+            // on every switch (ChatAnswerService trims the event log to fit instead).
+            options = new { num_ctx = _ollamaOptions.CurrentValue.ContextLength },
+            // Without this a chat question resets the shared model's unload timer to Ollama's
+            // 5-minute default, and the next camera alert pays to load it again.
+            keep_alive = _ollamaOptions.CurrentValue.KeepAlive,
             messages = new object[]
             {
                 new { role = "system", content = systemPrompt },

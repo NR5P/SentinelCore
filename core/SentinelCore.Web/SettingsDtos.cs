@@ -38,6 +38,11 @@ public sealed class OllamaSettingsDto
 
     public string KeepAlive { get; set; } = "1h";
 
+    // Defaulted (not 0) so a saved file without the key, or a client that predates the field,
+    // still passes validation and lands on the OllamaOptions default.
+    [Range(2048, 131072)]
+    public int ContextLength { get; set; } = 8192;
+
     [Range(0, 2)]
     public double Temperature { get; set; }
 

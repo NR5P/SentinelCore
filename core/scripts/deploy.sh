@@ -133,9 +133,41 @@ if [[ ! -f SentinelCore/appsettings.json ]]; then
   cp SentinelCore/appsettings.defaults.json SentinelCore/appsettings.json
 fi
 
+# The test run takes 4-7 GB. On a machine with little RAM (an 8 GB Jetson Orin Nano, where the
+# GPU shares that same memory) it cannot fit beside a loaded vision model, and the kernel kills
+# one of them. So below LOW_MEMORY_MB of total RAM: unload Ollama's models first (no sudo - it's
+# Ollama's own API; the restart below makes SentinelCore load its model again), and build the
+# tests with one node and workstation GC to keep the peak down. An alert that arrives during the
+# run loads the model again, so deploy at a quiet time there.
+LOW_MEMORY_MB=${LOW_MEMORY_MB:-12288}
+total_memory_mb() {
+  if [[ -r /proc/meminfo ]]; then
+    awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+  else
+    echo $(( $(sysctl -n hw.memsize) / 1024 / 1024 ))
+  fi
+}
+unload_ollama_models() {
+  local base=${OLLAMA_URL:-http://127.0.0.1:11434} models model
+  models=$(curl -fsS --max-time 5 "$base/api/ps" 2>/dev/null \
+    | grep -o '"name":"[^"]*"' | cut -d'"' -f4) || return 0
+  for model in $models; do
+    echo "==> Unloading Ollama model $model to make room for the tests"
+    curl -fsS --max-time 30 "$base/api/generate" \
+      -d "{\"model\":\"$model\",\"keep_alive\":0}" >/dev/null 2>&1 || true
+  done
+}
+
 if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
-  echo "==> Running tests"
-  dotnet test
+  MEMORY_MB=$(total_memory_mb)
+  if (( MEMORY_MB < LOW_MEMORY_MB )); then
+    echo "==> Running tests in low-memory mode (${MEMORY_MB} MB RAM)"
+    unload_ollama_models
+    DOTNET_gcServer=0 dotnet test -m:1
+  else
+    echo "==> Running tests"
+    dotnet test
+  fi
 else
   echo "==> Skipping tests (SKIP_TESTS=1)"
 fi

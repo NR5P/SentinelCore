@@ -111,6 +111,15 @@ public sealed class OllamaOptions
 
     public string KeepAlive { get; init; } = "1h";
 
+    // The context window (num_ctx) sent on EVERY Ollama request - camera alerts, chat
+    // questions and the model warm-up alike. Ollama reloads the model whenever a request asks
+    // for a different num_ctx than the loaded copy, so chat (which once asked for 16384) and
+    // alerts (which sent none) evicted each other. One shared value means one loaded copy.
+    // It also sizes the model's working memory (KV cache), which on an 8 GB Jetson shares the
+    // same RAM as everything else: 8192 fits a 4B vision model there; 16384 does not.
+    [Range(2048, 131072)]
+    public int ContextLength { get; init; } = 8192;
+
     [Range(0, 2)]
     public double Temperature { get; init; } = 0;
 

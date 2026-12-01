@@ -13,19 +13,46 @@ public sealed class ChatAnswerService
     private readonly IOptionsMonitor<TelegramChatOptions> _chatOptionsMonitor;
     private readonly IHostEnvironment _environment;
     private readonly ILogger<ChatAnswerService> _logger;
+    private readonly IOptionsMonitor<OllamaOptions>? _ollamaOptions;
 
     public ChatAnswerService(
         IEventStore eventStore,
         IOllamaChatClient chatClient,
         IOptionsMonitor<TelegramChatOptions> chatOptions,
         IHostEnvironment environment,
-        ILogger<ChatAnswerService> logger)
+        ILogger<ChatAnswerService> logger,
+        IOptionsMonitor<OllamaOptions>? ollamaOptions = null)
     {
         _eventStore = eventStore;
         _chatClient = chatClient;
         _chatOptionsMonitor = chatOptions;
         _environment = environment;
         _logger = logger;
+        _ollamaOptions = ollamaOptions;
+    }
+
+    // How many characters of event log fit the shared Ollama context window, leaving room for
+    // the instructions, the question and the answer. ~3 characters per token is a deliberately
+    // pessimistic guess for these lines (dates, pipes, camera names tokenize poorly).
+    public static int EventLogCharacterBudget(int contextLength) =>
+        Math.Max(2000, (contextLength - 1500) * 3);
+
+    // Keeps the NEWEST events that fit the budget. Ollama silently drops whatever overflows
+    // num_ctx - from the front, i.e. the instructions - so trimming here is the only way to stay
+    // in control of what the model loses. Input is oldest-first and so is the result.
+    public static List<AlertEventRecord> TrimToBudget(IReadOnlyList<AlertEventRecord> oldestFirst, int characterBudget)
+    {
+        var kept = new List<AlertEventRecord>();
+        var used = 0;
+        for (var i = oldestFirst.Count - 1; i >= 0; i--)
+        {
+            var length = TelegramChatWorker.BuildEventLog([oldestFirst[i]]).Length;
+            if (used + length > characterBudget && kept.Count > 0) break;
+            used += length;
+            kept.Add(oldestFirst[i]);
+        }
+        kept.Reverse();
+        return kept;
     }
 
     // Tried combining the full app documentation with the event log in a single prompt for
@@ -76,6 +103,13 @@ public sealed class ChatAnswerService
             .Take(chatOptions.MaxEventsInContext)
             .OrderBy(e => e.OccurredAt)
             .ToList();
+        var contextLength = _ollamaOptions?.CurrentValue.ContextLength ?? new OllamaOptions().ContextLength;
+        var fitted = TrimToBudget(recent, EventLogCharacterBudget(contextLength));
+        if (fitted.Count < recent.Count)
+            _logger.LogInformation(
+                "Chat event log trimmed to the newest {Kept} of {Total} events to fit the {Context}-token context",
+                fitted.Count, recent.Count, contextLength);
+        recent = fitted;
 
         // Same day-of-week + ISO-date + 24h-time format BuildEventLog uses for each event line -
         // a small local model asked "did this happen today" has to compare this date against

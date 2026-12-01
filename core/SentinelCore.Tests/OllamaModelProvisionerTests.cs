@@ -214,12 +214,13 @@ public sealed class OllamaModelProvisionerTests
         var options = OllamaModelEndpoints.VisionOptions(installed, status);
 
         Assert.Equal(
-            ["gemma4:e2b-it-qat", "gemma4:e4b-it-qat", "gemma3:4b", "qwen3-vl:4b-instruct", "llama3.1:8b"],
+            ["gemma4:e2b-it-qat", "qwen3.5:4b-q4_K_M", "gemma4:e4b-it-qat", "gemma3:4b", "qwen3-vl:4b-instruct", "llama3.1:8b"],
             options.Select(o => o.Value));
         Assert.Contains("downloading 42%", options[0].Label);
-        Assert.Contains("not downloaded yet, 6.1 GB", options[1].Label);
-        Assert.StartsWith("gemma3:4b - 3.1 GB - ", options[2].Label);
-        Assert.Equal("llama3.1:8b - 4.6 GB", options[4].Label);
+        Assert.Contains("not downloaded yet, 3.3 GB", options[1].Label);
+        Assert.Contains("not downloaded yet, 6.1 GB", options[2].Label);
+        Assert.StartsWith("gemma3:4b - 3.1 GB - ", options[3].Label);
+        Assert.Equal("llama3.1:8b - 4.6 GB", options[5].Label);
     }
 
     [Fact]
@@ -260,6 +261,51 @@ public sealed class OllamaModelProvisionerTests
         using var sent = JsonDocument.Parse(ollama.LastChatBody!);
         Assert.False(sent.RootElement.GetProperty("think").GetBoolean());
         Assert.Equal("gemma3:4b", sent.RootElement.GetProperty("model").GetString());
+        // Same num_ctx as chat and the warm-up, or Ollama reloads the model between them.
+        Assert.Equal(8192, sent.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+    }
+
+    // Chat once asked for num_ctx 16384 while alerts sent none, so every chat question made Ollama
+    // reload the model, and its missing keep_alive cut the next alert's model to a 5-minute lifetime.
+    [Fact]
+    public async Task ChatRequest_UsesTheSharedContextLength_AndKeepAlive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ollama = new FakeOllama("gemma3:4b");
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://localhost:11434/") };
+        var client = new OllamaChatClient(
+            http,
+            new ChangingOptions<TelegramChatOptions>(new TelegramChatOptions { Model = "gemma3:4b" }),
+            new ChangingOptions(new OllamaOptions { ContextLength = 6144, KeepAlive = "24h" }),
+            NullLogger<OllamaChatClient>.Instance);
+
+        await client.AskAsync("system", "question", ct);
+
+        using var sent = JsonDocument.Parse(ollama.LastChatBody!);
+        Assert.Equal(6144, sent.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        Assert.Equal("24h", sent.RootElement.GetProperty("keep_alive").GetString());
+    }
+
+    [Fact]
+    public void ChatEventLog_KeepsTheNewestEventsThatFit()
+    {
+        var start = DateTimeOffset.UtcNow.AddHours(-10);
+        var events = Enumerable.Range(0, 10)
+            .Select(i => new AlertEventRecord(Guid.NewGuid(), "Gate Camera", start.AddHours(i), "completed",
+                "vehicle_at_gate", $"Event number {i}. " + new string('x', 200), false, null, null, null))
+            .ToList();
+        var oneLine = TelegramChatWorker.BuildEventLog([events[0]]).Length;
+
+        var kept = ChatAnswerService.TrimToBudget(events, oneLine * 3 + 10);
+
+        Assert.Equal(3, kept.Count);
+        Assert.Equal(events[7].Id, kept[0].Id);
+        Assert.Equal(events[9].Id, kept[2].Id);
+        // Everything fits -> nothing dropped; a budget smaller than one line still keeps the newest.
+        Assert.Equal(10, ChatAnswerService.TrimToBudget(events, oneLine * 20).Count);
+        Assert.Single(ChatAnswerService.TrimToBudget(events, 5));
+        // The default 8192-token window leaves ~20k characters of log; 16384 doubles that and more.
+        Assert.Equal(20076, ChatAnswerService.EventLogCharacterBudget(8192));
     }
 
     // A fresh install runs on the fast detector: nothing is downloaded until routing points at

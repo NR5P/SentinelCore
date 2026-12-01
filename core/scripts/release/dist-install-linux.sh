@@ -202,8 +202,15 @@ exit 0
 HEAL
     write_dropin "$dropins/cache-ram.conf" $'[Service]\nEnvironment="LLAMA_ARG_CACHE_RAM=0"'
     write_dropin "$dropins/sentinelcore-heal-partials.conf" $'[Service]\nExecStartPre=-/usr/local/libexec/sentinelcore-ollama-heal-partials'
+    # Under 12 GB of RAM (an 8 GB Jetson Orin Nano, where the GPU shares that same memory and
+    # can't swap): one model, one request at a time, and an 8-bit KV cache (needs flash
+    # attention) - about half the model's working memory. Bigger machines keep Ollama's defaults.
+    memory_mb=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    if (( memory_mb < 12288 )); then
+      write_dropin "$dropins/sentinelcore-low-memory.conf" $'[Service]\nEnvironment="OLLAMA_MAX_LOADED_MODELS=1"\nEnvironment="OLLAMA_NUM_PARALLEL=1"\nEnvironment="OLLAMA_FLASH_ATTENTION=1"\nEnvironment="OLLAMA_KV_CACHE_TYPE=q8_0"'
+    fi
     if [[ "$ollama_changed" == "1" ]]; then
-      echo "==> Configuring Ollama (RAM prompt cache off, interrupted-download repair)"
+      echo "==> Configuring Ollama (RAM prompt cache off, interrupted-download repair, low-memory limits under 12 GB)"
       systemctl daemon-reload
       systemctl restart ollama
     fi
