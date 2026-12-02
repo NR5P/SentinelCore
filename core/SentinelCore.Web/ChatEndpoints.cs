@@ -70,9 +70,8 @@ public static class ChatEndpoints
             .RequireAuthorization();
 
         // The Telegram bot's way in (TelegramChatWorker in the main app): the same requests, carried
-        // out the same way. No login - the shared Bridge:ApiKey instead, like schedule-weather. The
-        // bot only ever answers the owner's chat, so entries go to the owner's personal space: the
-        // first admin account, or Family when there are no accounts.
+        // out the same way. No login - the shared Bridge:ApiKey instead, like schedule-weather.
+        // Entries go to the account chosen under Telegram Chat, or Family.
         app.MapPost("/api/internal/chat/act", async (
             InternalChatActRequest request, HttpContext http, AppSettingsFile mainAppSettings, IAccountStore accounts,
             ChatActions actions, CancellationToken ct) =>
@@ -81,7 +80,7 @@ public static class ChatEndpoints
             if (!ScheduleWeatherEndpoints.KeyMatches(bridge?.ApiKey, http.Request.Headers["X-Api-Key"].ToString()))
                 return Results.Json(new { error = "Missing or invalid X-Api-Key." }, statusCode: 401);
 
-            var owner = await OwnerAsync(accounts, ct);
+            var owner = await OwnerAsync(mainAppSettings, accounts, ct);
             if (request.Undo is { } undo)
                 return Results.Ok(new { handled = true, answer = (await actions.UndoAsync(undo, owner, ct)).Answer });
             if (string.IsNullOrWhiteSpace(request.Text) || await actions.TryCarryOutAsync(request.Text, owner, ct) is not { } done)
@@ -90,10 +89,15 @@ public static class ChatEndpoints
         });
     }
 
-    public static async Task<OrganizerUser> OwnerAsync(IAccountStore accounts, CancellationToken ct) =>
-        (await accounts.GetAllAsync(ct)).Where(a => a.Role == AccountRole.Admin).OrderBy(a => a.CreatedAt).FirstOrDefault() is { } admin
-            ? new OrganizerUser(admin.Username.ToLowerInvariant(), null)
+    // Settings -> Telegram Chat -> Organizer Account names the person; empty, or an account that's
+    // since been deleted, means Family rather than a guess at who is texting.
+    public static async Task<OrganizerUser> OwnerAsync(AppSettingsFile mainAppSettings, IAccountStore accounts, CancellationToken ct)
+    {
+        var chosen = (await mainAppSettings.GetSectionAsync<TelegramChatSettingsDto>("TelegramChat", ct))?.OrganizerAccount?.Trim();
+        return !string.IsNullOrEmpty(chosen) && await accounts.GetByUsernameAsync(chosen, ct) is { } account
+            ? new OrganizerUser(account.Username.ToLowerInvariant(), null)
             : OrganizerUser.Shared;
+    }
 
     private sealed record ChatAnswerResponse(string? Answer);
 }

@@ -242,6 +242,10 @@ public sealed class TelegramChatSettingsDto
 
     [Required]
     public string Model { get; set; } = string.Empty;
+
+    // Whose Organizer the bot's "remind me to..." / calendar / note requests go into - an account
+    // username. Empty means Family, where the whole household sees them.
+    public string OrganizerAccount { get; set; } = string.Empty;
 }
 
 public sealed class BlueIrisSettingsDto

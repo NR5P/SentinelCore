@@ -1941,9 +1941,11 @@ The full list below covers both modes:
   individual alerts), with configurable send hours and a cap on attached images.
 - **Telegram Alerts** — push alerts to your phone via a Telegram bot: token, chat ID,
   confidence gate, duplicate cooldown, and whether to attach the image.
-- **Telegram Chat** — lets you text the bot questions about recent activity; how many days
-  back it looks, how many events it considers, and which Ollama model answers (the same
-  dropdown of installed models as the Ollama section above).
+- **Telegram Chat** — lets you text the bot questions about recent activity, or tell it to add a
+  reminder, calendar event or note or switch a light; how many days back it looks, how many
+  events it considers, which Ollama model answers (the same dropdown of installed models as the
+  Ollama section above), and **Organizer Account** - whose reminders, calendar and notes the
+  bot's requests go into (empty = Family).
 - **Discord Alerts** — posts alert cards and optional snapshots to a Discord channel using one
   incoming webhook URL; no bot application is required.
 - **Blue Iris Media** — lets the `/photo` bot command pull a live image straight from Blue
@@ -2429,9 +2431,10 @@ The bot also does things when you tell it to - the same requests as the dashboar
 (see "Tell it to do something" in [section 3](#3-the-events-tab--everything-the-cameras-caught)): *"remind me to call mom
 tomorrow at 5"*, *"add the dentist to my calendar Friday at 3pm"*, *"make a note that the gate
 code changes next week"*, *"turn off the office lights"*. Its reply says what it did and carries
-an **Undo** button. Reminders, events and notes made from Telegram go into the personal space of
-the server's first admin account (the person the bot answers), or Family when there are no
-accounts. Gates, garage doors, locks and covers are never switched from chat.
+an **Undo** button. Reminders, events and notes made from Telegram go into the account picked
+under Settings → Telegram Chat → **Organizer Account** - pick your own - or into Family, where
+everyone sees them, when that's left empty. Gates, garage doors, locks and covers are never
+switched from chat.
 
 Everything else you type is treated as a free-text question.
 

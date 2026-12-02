@@ -85,6 +85,34 @@ public sealed class TelegramChatActionTests : IDisposable
         Assert.False((await question.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("handled").GetBoolean());
     }
 
+    // Not the oldest admin, not a guess: the account named under Telegram Chat. On the Jetson the
+    // oldest admin was someone else entirely, and the bot's first test reminder landed on her list.
+    [Fact]
+    public async Task EntriesGoToTheChosenAccount_EvenWhenAnotherAdminIsOlder()
+    {
+        File.WriteAllText(_settingsPath, $$"""
+            { "Auth": { "Enabled": false }, "Bridge": { "ApiKey": "{{Key}}" }, "Schedules": { "TimeZone": "America/Chicago" },
+              "TelegramChat": { "Enabled": true, "OrganizerAccount": "Admin" } }
+            """);
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var accounts = (IAccountStore)factory.Services.GetService(typeof(IAccountStore))!;
+        await accounts.CreateAsync("melissa", "x", AccountRole.Admin, null, Ct);
+        await accounts.CreateAsync("admin", "x", AccountRole.Admin, null, Ct);
+
+        using var made = await client.SendAsync(Act(new { text = "remind me to check the bot" }), Ct);
+        Assert.True((await made.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("handled").GetBoolean());
+
+        var store = (IOrganizerStore)factory.Services.GetService(typeof(IOrganizerStore))!;
+        var reminder = Assert.Single(await store.GetItemsAsync(new OrganizerUser("admin", null), OrganizerKinds.Reminder, null, Ct));
+        Assert.Equal("personal:admin", reminder.SpaceId);
+
+        using var listed = await client.GetAsync("/api/settings/telegram-chat/accounts", Ct);
+        var options = (await listed.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("options").EnumerateArray()
+            .Select(o => o.GetProperty("value").GetString()).ToList();
+        Assert.Equal(["admin", "melissa"], options);
+    }
+
     [Theory]
     [InlineData("organizer", "reminder", null, "u:o:r:")]
     [InlineData("organizer", "event", null, "u:o:e:")]

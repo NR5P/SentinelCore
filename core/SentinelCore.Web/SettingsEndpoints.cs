@@ -213,6 +213,15 @@ public static class SettingsEndpoints
         // ---- end Podcasts ----
 
         // MOVIE DOWNLOADS -> Mullvad Location's list (SettingsOptionsSourceSchema contract).
+        settings.MapGet("/telegram-chat/accounts", async (IAccountStore accounts, CancellationToken ct) =>
+            Results.Ok(new
+            {
+                options = (await accounts.GetAllAsync(ct)).OrderBy(a => a.Username, StringComparer.OrdinalIgnoreCase)
+                    .Select(a => new SettingsFieldOption(a.Username,
+                        $"{a.DisplayName ?? a.Username} ({(a.Role == AccountRole.Admin ? "admin" : "viewer")})"))
+                    .ToList()
+            }));
+
         settings.MapGet("/media-downloads/mullvad-locations", async (MediaVpnConfig vpn, CancellationToken ct) =>
         {
             try { return Results.Ok(new { options = await vpn.MullvadLocationsAsync(ct) }); }

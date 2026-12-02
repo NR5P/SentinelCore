@@ -301,6 +301,13 @@ public static class SettingsSchema
         "Type the full address up to and including the version, e.g. https://api.example.com/v1/ - the same one the provider's own docs show in a curl example.");
 
     // Mullvad's locations with a WireGuard server right now, from Mullvad's public server list.
+    private static readonly SettingsOptionsSourceSchema OrganizerAccounts = new(
+        "accounts",
+        "Lists this server's accounts, so you can pick whose reminders, calendar and notes the bot adds to.",
+        "/api/settings/telegram-chat/accounts",
+        "There are no accounts yet, so the bot's requests go into Family. Leave this empty.",
+        "Type an account's username exactly as it signs in, or leave it empty for Family.");
+
     private static readonly SettingsOptionsSourceSchema MullvadLocations = new(
         "Mullvad locations",
         "Lists every country and city where Mullvad has a WireGuard server right now, so you can pick one instead of looking up its code.",
@@ -564,14 +571,16 @@ public static class SettingsSchema
             Endpoint = "/api/settings/telegram-chat",
             Basic = false,
             DtoType = typeof(TelegramChatSettingsDto),
-            Description = "Lets you text the bot questions like “what happened last night?” and get an answer from your camera history. This also powers the ask box on the Feed tab, so turning it off here turns off both.",
+            Description = "Lets you text the bot questions like “what happened last night?” and get an answer from your camera history, or tell it to add a reminder, calendar event or note, or switch a light. This also powers the questions in the ask box on the Feed tab, so turning it off here turns off both.",
             Fields =
             [
                 Check("enabled", "Enabled", "Let you message the bot and ask questions about recent gate activity."),
                 Number("lookbackDays", "Lookback Days", "How far back the bot looks when answering a question.", 1, 30),
                 Number("maxEventsInContext", "Max Events In Context", "How many events the bot can consider at once. Higher gives fuller answers but is slower.", 1, 500),
                 Text("model", "Model", "Which Ollama model answers your questions. Can differ from the vision model used for images - this one only ever reads text, so a small text-only model is a fine choice here.",
-                    optionsSource: OllamaModels)
+                    optionsSource: OllamaModels),
+                Text("organizerAccount", "Organizer Account", "Whose Organizer the bot's requests go into - \"remind me to call mom at 5\", \"add the dentist to my calendar Friday at 3pm\", \"make a note that...\". Pick the account of the person the bot talks to. Leave it empty to put them in Family, where everyone sees them.",
+                    optionsSource: OrganizerAccounts)
             ]
         },
         new()
