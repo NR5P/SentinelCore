@@ -1668,12 +1668,14 @@ The full backup is one `.zip` (or, with a passphrase, an encrypted `.scbackup`) 
   podcast subscriptions, per-show settings, progress, Up Next queues and bookmarks; wake-up
   alarms and ListenBrainz connections;
 - known faces **with their reference photos**, and the licence file;
+- the direct Apple and Firebase push key files (the `.p8` key and the service-account `.json`
+  that Settings → Push Notifications points at), when that provider is switched on;
 - this server's HTTPS certificate authority (`certs/ca.crt` + `ca.key`) and HomeKit pairing,
   which are only put back when you tick *This is a replacement server* while restoring.
 
 The plain **export settings only (.json)** button - and the phone, Mac and Windows apps' backup
 screens - still produce the older single JSON file: the same configuration, without the attached
-files, photos, licence or certificates.
+files, photos, licence, push keys or certificates.
 
 Because it carries accounts, a backup includes every stored password hash, and every API key and
 bot token the install has. **Anyone holding it can stand up a copy of this install and sign in as
@@ -1702,6 +1704,15 @@ them is refused, with nothing changed, if it can't be reached. Afterwards restar
 authority, and the HomeKit service (`sudo systemctl restart sentinelcore-homekit`) so the Home
 app finds the bridge it already knows. Devices that trusted the old server then trust this one
 with no re-setup.
+
+Direct push keys come back whether or not that box is ticked, but only where the file the
+restored settings name isn't on this machine: the keys are written to `push-keys/` in the main
+app's data folder (folder 700, files 600, owned by the service's user) and Settings → Push
+Notifications is pointed at them, so phone notifications keep working with nothing copied by
+hand. Restoring onto the server the backup came from finds its keys where they were and leaves
+them, and the paths, alone. A backup made before 2026-12-02, or a settings-only `.json`, has no
+keys in it; the restore then names any key file that is missing - copy it from the old server
+and fix the path, or turn direct push off and send through the push relay.
 
 ### Nightly Auto Export
 

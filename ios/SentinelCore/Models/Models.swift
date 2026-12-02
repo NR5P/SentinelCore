@@ -798,6 +798,7 @@ struct BackupRestoreResult: Decodable {
     var organizerItemsRestored: Int?
     var attachmentsRestored: Int?
     var knownFacePhotosRestored: Int?
+    var pushKeysRestored: Int?
     var organizerAutomationsRestored: Int?
     var alarmSensorsRestored: Int?
     var familyDrivesRestored: Int?
@@ -827,6 +828,7 @@ struct BackupRestoreResult: Decodable {
             (organizerItemsRestored, "Organizer item"),
             (attachmentsRestored, "attachment"),
             (knownFacePhotosRestored, "face photo"),
+            (pushKeysRestored, "push key"),
             (organizerAutomationsRestored, "board automation"),
             (alarmSensorsRestored, "alarm sensor"),
             (familyDrivesRestored, "Files backup drive"),
