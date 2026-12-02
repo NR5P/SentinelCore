@@ -359,6 +359,64 @@ public sealed class AutoExportTests : IDisposable
         Assert.Equal("Evening", Assert.Single(schedules.EnumerateArray()).GetProperty("name").GetString());
     }
 
+    // 2026-12-02, the media box restored onto the Jetson: the backup's settings carry the OLD
+    // server's Bridge:ApiKey, and they used to be applied before the devices were sent to the main
+    // app - so the devices went with the old key to a main app still on this machine's own, got
+    // 401, and every Device Hub device and schedule was lost. The main app here accepts only the
+    // key this machine started with, exactly like the real one in that moment.
+    [Fact]
+    public async Task DeviceHubDevices_AreRestored_EvenThoughTheBackupCarriesAnotherServersApiKey()
+    {
+        const string thisMachinesKey = "this-machines-own-key-0123456789";
+        var directory = TempDirectory();
+        File.WriteAllText(Path.Combine(directory, "appsettings.json"),
+            $$"""{ "Auth": { "Enabled": false }, "Bridge": { "ApiKey": "{{thisMachinesKey}}" } }""");
+
+        using var mainApp = new PodcastTestServer();
+        string? restoreKey = null;
+        PodcastTestServer.Reply Json(int status, string body) => new(status, System.Text.Encoding.UTF8.GetBytes(body), "application/json", []);
+        mainApp.Route("/api/backup/hub/validate", _ => Json(200, """{"errors":[]}"""));
+        mainApp.Route("/api/backup/hub/restore", request =>
+        {
+            restoreKey = request.Headers["X-Api-Key"];
+            return restoreKey == thisMachinesKey
+                ? Json(200, """{"devicesRestored":1,"rulesRestored":0,"schedulesRestored":0}""")
+                : Json(401, """{"error":"Missing or invalid X-Api-Key."}""");
+        });
+
+        using var factory = new WebApplicationFactory<WebProgram>().WithWebHostBuilder(builder => builder
+            .UseTestSettings(Path.Combine(directory, "appsettings.json"), directory)
+            .UseSetting("MainAppBaseUrl", mainApp.BaseUrl));
+        using var client = factory.CreateClient();
+
+        var backup = $$"""
+            {
+              "schemaVersion": {{BackupService.CurrentSchemaVersion}},
+              "exportedAt": "{{DateTimeOffset.UtcNow:O}}",
+              "settings": { "bridge": { "apiKey": "the-old-servers-key-0123456789", "maximumImageBytes": 10485760, "retentionDays": 30, "allowedImageContentTypes": ["image/jpeg"] } },
+              "cameras": [],
+              "triggerZones": [],
+              "hub": {
+                "devices": [{{PorchLightDevice}}],
+                "automationRules": [],
+                "schedules": []
+              }
+            }
+            """;
+        using var restore = await client.PostAsync("/api/backup/import", new StringContent(backup, System.Text.Encoding.UTF8, "application/json"), Ct);
+        var body = await restore.Content.ReadAsStringAsync(Ct);
+        Assert.True(restore.StatusCode == HttpStatusCode.OK, body);
+        var result = JsonSerializer.Deserialize<JsonElement>(body);
+        Assert.Equal(thisMachinesKey, restoreKey);
+        Assert.Equal(1, result.GetProperty("devicesRestored").GetInt32());
+        Assert.DoesNotContain(result.GetProperty("notes").EnumerateArray(), n => n.GetString()!.Contains("refused"));
+    }
+
+    // One of the media box's real Device Hub devices (a Tasmota switch), renamed.
+    private const string PorchLightDevice = """
+        {"id": "3f0c7a52-1d1e-4a1b-9a64-6f0f6e2b9a11", "name": "Porch light", "kind": "light", "room": "", "enabled": true, "commandTopic": "office/office-lights/cmnd/POWER", "stateTopic": "office/office-lights/stat/POWER", "availabilityTopic": "office/office-lights/tele/LWT", "payloadOn": "ON", "payloadOff": "OFF", "payloadStop": "", "momentary": false, "payloadAvailable": "online", "payloadNotAvailable": "offline", "schema": "raw", "stateValueTemplate": "", "optimistic": false, "supportsBrightness": false, "brightnessCommandTopic": "", "brightnessStateTopic": "", "brightnessScale": 100, "discoverySource": "tasmota-discovery", "sortOrder": 1, "createdAt": "2026-08-01T23:18:31.0896218+00:00", "updatedAt": "2026-08-03T01:08:57.4841539+00:00"}
+        """;
+
     // ---- push keys --------------------------------------------------------------------------
 
     private const string FakeAppleKey = "-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----\n";

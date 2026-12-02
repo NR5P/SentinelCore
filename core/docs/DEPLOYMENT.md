@@ -1796,6 +1796,12 @@ Moving to new hardware, or rebuilding a lost server:
      have them: the restore then names the missing files - copy them from the old server and fix
      the paths in Settings → Push Notifications, or turn direct push off there to send through
      the push relay.
+   - **MQTT devices** (Tasmota, ESPHome, Zigbee2MQTT, a gate controller) have the old server's
+     address in their *own* settings as their broker, so the Device Hub lists them but never hears
+     from them. Point each one at the new server: on Tasmota, Configuration → Configure MQTT →
+     Host, or the console command `MqttHost <new server IP>`. The broker's username and password
+     come over in the backup, so the address is the only change. A device shows as seen again in
+     the Device Hub within seconds.
    - **Folders**: movie, music and Family Files libraries, and a Nightly Auto Export folder, are
      paths on the old machine. Mount them at the same paths or edit them.
    - **Everyone signs in again**, including wall kiosks, and the apps need the new server's

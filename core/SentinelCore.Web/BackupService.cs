@@ -357,6 +357,21 @@ public sealed class BackupService(
 
         var notes = new List<string>();
 
+        // Before the settings, while this dashboard and the main app still agree on the API key
+        // they talk with. The settings carry the OLD server's Bridge:ApiKey, and the main app takes
+        // a moment to reload it after the file changes - restoring the media box onto the Jetson
+        // (2026-12-02) sent the devices in that moment with the new key, got 401 from a main app
+        // still on the old one, and lost every Device Hub device and schedule. It is still the one
+        // part that can fail after validation passed (the main app stopping mid-restore), so a
+        // failure is a note on a restore that otherwise worked, not a reason to stop.
+        HubRestoreCounts? hubCounts = null;
+        if (document.Hub is { } hubBackup && HasContent(hubBackup))
+        {
+            var restored = await hub.RestoreAsync(hubBackup, ct);
+            if (restored.Error is not null) notes.Add(restored.Error);
+            hubCounts = restored.Value;
+        }
+
         if (document.Settings is not null)
             await SettingsEndpoints.ApplySnapshotAsync(document.Settings, settings, ct);
 
@@ -531,18 +546,6 @@ public sealed class BackupService(
         var podcastItemsRestored = document.Podcasts is { } podcastBackup
             ? await podcasts.RestoreAsync(podcastBackup, ct)
             : 0;
-
-        // Written last among the stores because it's the one part that can still fail after
-        // validation passed (the main app stopping mid-restore). Everything above has landed by
-        // then, so it's reported as a note on a restore that otherwise worked, not as a failure
-        // that would suggest nothing happened.
-        HubRestoreCounts? hubCounts = null;
-        if (document.Hub is { } hubBackup && HasContent(hubBackup))
-        {
-            var restored = await hub.RestoreAsync(hubBackup, ct);
-            if (restored.Error is not null) notes.Add(restored.Error);
-            hubCounts = restored.Value;
-        }
 
         // Only when this machine could actually run it: Internet Exposed Mode depends on this
         // machine's HTTPS certificate, which may not exist on a freshly built one.
