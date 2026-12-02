@@ -16,6 +16,12 @@ public sealed class ChatCommandTests
     [InlineData("can you remind me to take out the trash tonight", "Take out the trash", "2026-12-02 20:00")]
     [InlineData("add a reminder to renew the truck registration Friday", "Renew the truck registration", "2026-12-04")]
     [InlineData("please remind me to buy milk", "Buy milk", null)]
+    // The day ahead of the task leaves a "to" behind once the day is taken out - the first
+    // reminder sent to the Telegram bot came out as "To clean out the chicken coop".
+    [InlineData("set a reminder for Saturday to clean out the chicken coop", "Clean out the chicken coop", "2026-12-05")]
+    [InlineData("add a reminder Saturday to clean out the chicken coop", "Clean out the chicken coop", "2026-12-05")]
+    [InlineData("remind me on Saturday to clean out the chicken coop", "Clean out the chicken coop", "2026-12-05")]
+    [InlineData("reminder to clean out the chicken coop on Saturday", "Clean out the chicken coop", "2026-12-05")]
     public void Reminders(string said, string title, string? due)
     {
         var reminder = Assert.IsType<ChatCommands.AddReminder>(ChatCommands.Parse(said, Now));

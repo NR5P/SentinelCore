@@ -29,7 +29,10 @@ public static class ChatCommands
     private static readonly Regex DeviceOnOffFirst = new(Polite + @"(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+)?(.+?)[\s.!?]*$", Opts);
     private static readonly Regex DeviceOnOffLast = new(Polite + @"(?:turn|switch|shut)\s+(?:the\s+)?(.+?)\s+(on|off)[\s.!?]*$", Opts);
 
-    private static readonly Regex ReminderLead = new(Polite + @"(?:remind\s+me\b|(?:add|set|create|make|new|put)\s+(?:a\s+|an?\s+new\s+|new\s+)?reminder\b)", Opts);
+    private static readonly Regex ReminderLead = new(Polite + @"(?:remind\s+me\b|(?:add|set|create|make|new|put)\s+(?:a\s+|an?\s+new\s+|new\s+)?reminder\b|(?:new\s+)?reminder\s*(?=to\b|:))", Opts);
+    // What's left in front of the task once the day is taken out of "set a reminder for Saturday
+    // to clean out the coop", or of a bare "reminder: ..." / "reminder to ...".
+    private static readonly Regex LeftoverReminderWords = new(@"^(?:(?:new\s+)?reminder\s*:?\s*)?(?:to\s+)", Opts);
 
     private static readonly Regex CalendarWords = new(@"\b(?:calendar|calender)\b", Opts);
     private static readonly Regex EventLead = new(Polite + @"(?:(?:add|put|schedule|book|create|make)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:(?:event|appointment)\s+)?(?:for\s+|called\s+|named\s+)?|(?:schedule|book)\s+)", Opts);
@@ -63,7 +66,9 @@ public static class ChatCommands
         if (ReminderLead.IsMatch(text))
         {
             var phrase = VoicePhrase.Parse(PoliteOpening.Replace(text, "", 1), now);
-            return new AddReminder(phrase.Title, phrase);
+            var title = Capitalized(LeftoverReminderWords.Replace(phrase.Title, "", 1).Trim());
+            if (title.Length == 0) return new NeedsMore("What should the reminder say? Try \"remind me to call mom tomorrow at 5\".");
+            return new AddReminder(title, phrase with { Title = title });
         }
 
         // An action verb up front AND something that says calendar: "when is the dentist on my
