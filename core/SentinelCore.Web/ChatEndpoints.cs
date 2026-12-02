@@ -4,6 +4,8 @@ namespace SentinelCore.Web;
 
 public sealed record ChatQuestionRequest(string Question);
 
+public sealed record InternalChatActRequest(string? Text, ChatUndo? Undo);
+
 // Forwards a dashboard question into the main app's own POST /api/chat/ask, which answers
 // using the same Q&A logic (ChatAnswerService) the Telegram bot already uses - reuses that
 // logic rather than duplicating it here, exactly like AlertForwarder reuses the alert pipeline
@@ -66,7 +68,32 @@ public static class ChatEndpoints
         app.MapPost("/api/chat/undo", async (ChatUndo undo, HttpContext context, ChatActions actions, CancellationToken ct) =>
             Results.Ok(new { answer = (await actions.UndoAsync(undo, OrganizerEndpoints.UserOf(context), ct)).Answer }))
             .RequireAuthorization();
+
+        // The Telegram bot's way in (TelegramChatWorker in the main app): the same requests, carried
+        // out the same way. No login - the shared Bridge:ApiKey instead, like schedule-weather. The
+        // bot only ever answers the owner's chat, so entries go to the owner's personal space: the
+        // first admin account, or Family when there are no accounts.
+        app.MapPost("/api/internal/chat/act", async (
+            InternalChatActRequest request, HttpContext http, AppSettingsFile mainAppSettings, IAccountStore accounts,
+            ChatActions actions, CancellationToken ct) =>
+        {
+            var bridge = await mainAppSettings.GetSectionAsync<BridgeSettingsDto>("Bridge", ct);
+            if (!ScheduleWeatherEndpoints.KeyMatches(bridge?.ApiKey, http.Request.Headers["X-Api-Key"].ToString()))
+                return Results.Json(new { error = "Missing or invalid X-Api-Key." }, statusCode: 401);
+
+            var owner = await OwnerAsync(accounts, ct);
+            if (request.Undo is { } undo)
+                return Results.Ok(new { handled = true, answer = (await actions.UndoAsync(undo, owner, ct)).Answer });
+            if (string.IsNullOrWhiteSpace(request.Text) || await actions.TryCarryOutAsync(request.Text, owner, ct) is not { } done)
+                return Results.Ok(new { handled = false });
+            return Results.Ok(new { handled = true, answer = done.Answer, undo = done.Undo });
+        });
     }
+
+    public static async Task<OrganizerUser> OwnerAsync(IAccountStore accounts, CancellationToken ct) =>
+        (await accounts.GetAllAsync(ct)).Where(a => a.Role == AccountRole.Admin).OrderBy(a => a.CreatedAt).FirstOrDefault() is { } admin
+            ? new OrganizerUser(admin.Username.ToLowerInvariant(), null)
+            : OrganizerUser.Shared;
 
     private sealed record ChatAnswerResponse(string? Answer);
 }

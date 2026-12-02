@@ -91,7 +91,7 @@ public static class ScheduleWeatherEndpoints
         }).ToList();
     }
 
-    private static bool KeyMatches(string? configured, string supplied)
+    internal static bool KeyMatches(string? configured, string supplied)
     {
         if (string.IsNullOrEmpty(configured)) return false;
         var expected = Encoding.UTF8.GetBytes(configured);

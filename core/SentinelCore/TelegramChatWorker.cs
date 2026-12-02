@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 
@@ -20,6 +21,7 @@ public sealed class TelegramChatWorker : BackgroundService
 
     private readonly HttpClient _httpClient;
     private readonly ChatAnswerService _chatAnswerService;
+    private readonly IChatActions _chatActions;
     private readonly IBlueIrisSnapshotClient _snapshotClient;
     private readonly IOptionsMonitor<TelegramOptions> _telegramOptionsMonitor;
     private readonly IOptionsMonitor<TelegramChatOptions> _chatOptionsMonitor;
@@ -29,6 +31,7 @@ public sealed class TelegramChatWorker : BackgroundService
     public TelegramChatWorker(
         IHttpClientFactory httpClientFactory,
         ChatAnswerService chatAnswerService,
+        IChatActions chatActions,
         IBlueIrisSnapshotClient snapshotClient,
         IOptionsMonitor<TelegramOptions> telegramOptions,
         IOptionsMonitor<TelegramChatOptions> chatOptions,
@@ -36,6 +39,7 @@ public sealed class TelegramChatWorker : BackgroundService
     {
         _httpClient = httpClientFactory.CreateClient(nameof(TelegramChatWorker));
         _chatAnswerService = chatAnswerService;
+        _chatActions = chatActions;
         _snapshotClient = snapshotClient;
         _telegramOptionsMonitor = telegramOptions;
         _chatOptionsMonitor = chatOptions;
@@ -158,6 +162,12 @@ public sealed class TelegramChatWorker : BackgroundService
 
     private async Task HandleUpdateAsync(TelegramUpdate update, CancellationToken cancellationToken)
     {
+        if (update.CallbackQuery is { } callback)
+        {
+            await HandleUndoButtonAsync(callback, cancellationToken);
+            return;
+        }
+
         var message = update.Message;
         if (string.IsNullOrWhiteSpace(message?.Text)) return;
 
@@ -176,6 +186,15 @@ public sealed class TelegramChatWorker : BackgroundService
                 return;
             }
 
+            // "Remind me to...", "add ... to my calendar", "turn off the office lights": carried
+            // out by the dashboard by rules, the same as its ask box, with an Undo button.
+            // Anything else is a question for the AI as before.
+            if (await _chatActions.TryCarryOutAsync(message.Text, cancellationToken) is { } done)
+            {
+                await SendMessageAsync(done.Answer, cancellationToken, UndoKeyboard(done.Undo));
+                return;
+            }
+
             var answer = await _chatAnswerService.AnswerAsync(message.Text, cancellationToken);
             await SendMessageAsync(answer, cancellationToken);
         }
@@ -185,6 +204,55 @@ public sealed class TelegramChatWorker : BackgroundService
             try { await SendMessageAsync("Sorry, something went wrong answering that.", cancellationToken); }
             catch (Exception sendEx) { _logger.LogError(sendEx, "Failed to send the fallback error reply"); }
         }
+    }
+
+    private async Task HandleUndoButtonAsync(TelegramCallbackQuery callback, CancellationToken cancellationToken)
+    {
+        var telegramOptions = _telegramOptionsMonitor.CurrentValue;
+        var chatId = callback.Message?.Chat.Id.ToString();
+        if (chatId is null || !IsAuthorizedChat(chatId, telegramOptions.ChatId))
+        {
+            _logger.LogWarning("Ignoring a Telegram button press from unauthorized chat {ChatId}", chatId);
+            return;
+        }
+
+        try
+        {
+            // Stops the button's spinner, then takes the button away so the same thing can't be
+            // undone twice.
+            await PostAsync("answerCallbackQuery", new Dictionary<string, string> { ["callback_query_id"] = callback.Id }, cancellationToken);
+            if (callback.Message is { } pressed)
+                await PostAsync("editMessageReplyMarkup", new Dictionary<string, string>
+                {
+                    ["chat_id"] = chatId,
+                    ["message_id"] = pressed.MessageId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["reply_markup"] = "{\"inline_keyboard\":[]}"
+                }, cancellationToken);
+
+            var answer = DashboardChatActions.FromCallbackData(callback.Data) is { } undo
+                ? await _chatActions.UndoAsync(undo, cancellationToken)
+                : "There's nothing to undo.";
+            await SendMessageAsync(answer, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to undo a Telegram chat action");
+        }
+    }
+
+    public static string? UndoKeyboard(ChatActionUndo? undo) =>
+        undo is not null && DashboardChatActions.ToCallbackData(undo) is { } data
+            ? JsonSerializer.Serialize(new { inline_keyboard = new[] { new[] { new { text = "Undo", callback_data = data } } } })
+            : null;
+
+    private async Task PostAsync(string method, Dictionary<string, string> fields, CancellationToken cancellationToken)
+    {
+        using var content = new FormUrlEncodedContent(fields);
+        using var response = await _httpClient.PostAsync(
+            $"{ApiBaseUrl}/bot{_telegramOptionsMonitor.CurrentValue.BotToken}/{method}", content, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            _logger.LogWarning("Telegram {Method} failed: {StatusCode} {Body}", method, (int)response.StatusCode,
+                await response.Content.ReadAsStringAsync(cancellationToken));
     }
 
     private async Task HandlePhotoRequestAsync(CancellationToken cancellationToken)
@@ -203,14 +271,16 @@ public sealed class TelegramChatWorker : BackgroundService
     // limit, 403 after the owner blocks the bot, 400 on a malformed chat_id) is the one failure
     // the asker cannot see for themselves - they just never get a reply. Same shape as
     // SendPhotoAsync below and the alert-side sender in AlertActions.
-    private async Task SendMessageAsync(string text, CancellationToken cancellationToken)
+    private async Task SendMessageAsync(string text, CancellationToken cancellationToken, string? replyMarkup = null)
     {
         var telegramOptions = _telegramOptionsMonitor.CurrentValue;
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        var fields = new Dictionary<string, string>
         {
             ["chat_id"] = telegramOptions.ChatId,
             ["text"] = text
-        });
+        };
+        if (replyMarkup is not null) fields["reply_markup"] = replyMarkup;
+        using var content = new FormUrlEncodedContent(fields);
 
         using var response = await _httpClient.PostAsync(
             $"{ApiBaseUrl}/bot{telegramOptions.BotToken}/sendMessage", content, cancellationToken);
@@ -303,10 +373,29 @@ public sealed class TelegramChatWorker : BackgroundService
 
         [JsonPropertyName("message")]
         public TelegramMessage? Message { get; init; }
+
+        [JsonPropertyName("callback_query")]
+        public TelegramCallbackQuery? CallbackQuery { get; init; }
+    }
+
+    // A press of an inline button - here only ever the Undo under an action's reply.
+    private sealed class TelegramCallbackQuery
+    {
+        [JsonPropertyName("id")]
+        public string Id { get; init; } = "";
+
+        [JsonPropertyName("data")]
+        public string? Data { get; init; }
+
+        [JsonPropertyName("message")]
+        public TelegramMessage? Message { get; init; }
     }
 
     private sealed class TelegramMessage
     {
+        [JsonPropertyName("message_id")]
+        public long MessageId { get; init; }
+
         [JsonPropertyName("chat")]
         public TelegramChatInfo Chat { get; init; } = new();
 

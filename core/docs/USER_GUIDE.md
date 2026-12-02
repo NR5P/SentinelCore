@@ -283,7 +283,8 @@ and notes go into your own personal space - or Family when login is off - exactl
 typed them into the Organizer, and every app picks them up on its next sync. The answer says
 what was done, with an **undo** button that takes it straight back. Anything the rules don't
 recognise as a request is asked as a question instead, so a near-miss costs you an answer, never
-a wrong entry. These work even with Telegram Chat turned off, since no AI is involved.
+a wrong entry. These work even with Telegram Chat turned off, since no AI is involved - and with
+Telegram Chat on, you can say the same things to the Telegram bot (section 11).
 
 **Searching and filtering.** Above the list is a filter bar:
 
@@ -2423,6 +2424,14 @@ Two special commands:
 
 - `/photo` or `/snapshot` — pulls a fresh, live image straight from Blue Iris on demand (needs
   **Blue Iris Media** configured in Settings), separate from the history-based Q&A above.
+
+The bot also does things when you tell it to - the same requests as the dashboard's ask box
+(see "Tell it to do something" in [section 3](#3-the-events-tab--everything-the-cameras-caught)): *"remind me to call mom
+tomorrow at 5"*, *"add the dentist to my calendar Friday at 3pm"*, *"make a note that the gate
+code changes next week"*, *"turn off the office lights"*. Its reply says what it did and carries
+an **Undo** button. Reminders, events and notes made from Telegram go into the personal space of
+the server's first admin account (the person the bot answers), or Family when there are no
+accounts. Gates, garage doors, locks and covers are never switched from chat.
 
 Everything else you type is treated as a free-text question.
 
