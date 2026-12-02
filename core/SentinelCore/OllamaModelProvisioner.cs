@@ -41,19 +41,38 @@ public sealed class OllamaModelProvisioner : BackgroundService
 
     // routing/cloud null means "Ollama is always in use" - the behaviour before routing was
     // consulted, and what the tests that only exercise the pull itself want.
+    // This machine's total memory, for the "will it fit" check before a pull. Null when it can't be
+    // read; the check is then skipped and the pull goes ahead as it always did.
+    private readonly Func<long?> _hostMemoryBytes;
+    private string? _tooLargeLogged;
+
+    // The download in progress, cancelled when the configured model changes to another one. A
+    // restore writes its settings in pieces, and on the first Jetson restore (2026-12-02) the
+    // routing change landed before the model did: this started pulling the fresh install's default
+    // (4.3 GB) and, with no way to stop, would have finished it before noticing the model it
+    // actually wanted. Cancelling the request is what Ollama expects - it stops the pull and
+    // resumes the partial file if that model is ever asked for again.
+    private CancellationTokenSource? _pull;
+
     public OllamaModelProvisioner(
         HttpClient httpClient,
         IOptionsMonitor<OllamaOptions> options,
         ILogger<OllamaModelProvisioner> logger,
         IOptionsMonitor<VisionRoutingOptions>? routing = null,
-        IOptionsMonitor<CloudVisionOptions>? cloud = null)
+        IOptionsMonitor<CloudVisionOptions>? cloud = null,
+        Func<long?>? hostMemoryBytes = null)
     {
         _httpClient = httpClient;
         _options = options;
         _routing = routing;
         _cloud = cloud;
         _logger = logger;
-        _options.OnChange(_ => _wake.Release());
+        _hostMemoryBytes = hostMemoryBytes ?? (() => HostResourceReader.ForCurrentPlatform()?.ReadMemory()?.TotalBytes);
+        _options.OnChange(changed =>
+        {
+            StopSupersededPull(changed.Model);
+            _wake.Release();
+        });
         _routing?.OnChange(_ => _wake.Release());
         _cloud?.OnChange(_ => _wake.Release());
     }
@@ -292,11 +311,56 @@ public sealed class OllamaModelProvisioner : BackgroundService
         {
             if (_activeModel is not null && !installed.Any(name => IsSameModel(name, _activeModel)))
                 _activeModel = null;
+        }
+
+        var modelBytes = await ManifestTotalBytesAsync(wanted, ct);
+
+        // A model this machine can't hold is not downloaded at all. The case it exists for: a
+        // backup from a 16 GB server restored onto an 8 GB Jetson brings gemma4:e4b (6 GB) along
+        // with every other setting, and without this the new server would quietly pull it and then
+        // starve everything else of memory the first time it loaded - on a Jetson the GPU shares
+        // that memory and can't swap. Only checked when Ollama runs on this machine; a remote
+        // Ollama's memory is its own business.
+        if (OllamaIsLocal(_options.CurrentValue.BaseUrl) &&
+            TooLargeReason(wanted, modelBytes, _hostMemoryBytes()) is { } tooLarge)
+        {
+            lock (_lock)
+                _download = new OllamaModelDownload(wanted, 0, tooLarge, TooLarge: true);
+            if (_tooLargeLogged != wanted)
+            {
+                _logger.LogWarning("Not downloading Ollama model {Model}: {Reason}", wanted, tooLarge);
+                _tooLargeLogged = wanted;
+            }
+            return;
+        }
+        _tooLargeLogged = null;
+
+        using var pull = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_lock)
+        {
             _download = new OllamaModelDownload(wanted, 0, null);
+            _pull = pull;
         }
 
         _logger.LogInformation("Ollama model {Model} is not installed - downloading it now", wanted);
-        var error = await PullAsync(wanted, ct);
+        string? error;
+        try
+        {
+            error = await PullAsync(wanted, modelBytes, pull.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // The configured model changed; the change already woke the loop to handle the new one.
+            lock (_lock)
+                if (_download?.Model == wanted) _download = null;
+            _logger.LogInformation("Stopped downloading Ollama model {Model}: the configured model changed", wanted);
+            return;
+        }
+        finally
+        {
+            lock (_lock)
+                if (_pull == pull) _pull = null;
+        }
 
         lock (_lock)
         {
@@ -326,7 +390,7 @@ public sealed class OllamaModelProvisioner : BackgroundService
     // Ollama streams the pull as one JSON object per line. Returns null on success or the reason it
     // failed, in Ollama's own words where it gave some (e.g. "pull model manifest: file does not
     // exist" for a misspelled tag).
-    private async Task<string?> PullAsync(string model, CancellationToken ct)
+    private async Task<string?> PullAsync(string model, long? modelBytes, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "api/pull")
         {
@@ -340,7 +404,6 @@ public sealed class OllamaModelProvisioner : BackgroundService
         // gemma4:e2b-it-qat is two big layers (a ~1 GB vision projector, then ~3.3 GB of weights),
         // so a per-layer percentage ran to 98% and then started again from 0 - which reads as a
         // failed download. Without the manifest it falls back to the per-layer figure.
-        var modelBytes = await ManifestTotalBytesAsync(model, ct);
         var layers = new Dictionary<string, long>();
 
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
@@ -363,6 +426,48 @@ public sealed class OllamaModelProvisioner : BackgroundService
 
         return lastStatus == "success" ? null : "the download stopped before Ollama reported success";
     }
+
+    private void StopSupersededPull(string? configured)
+    {
+        lock (_lock)
+        {
+            if (_pull is null || _download is not { Error: null } downloading) return;
+            if (IsSameModel(downloading.Model, configured?.Trim() ?? "")) return;
+            _pull.Cancel();
+        }
+    }
+
+    // What a machine needs besides the model's own bytes: Sentinel Core's two services, the camera
+    // watchers' ffmpeg, go2rtc, the model's working memory and the OS. Measured on the 8 GB Jetson
+    // Orin Nano (2026-12-01): qwen3.5:4b (3.3 GB download) peaked at 5.9 GB of the board's 7.3 GiB
+    // with nothing else running. Deliberately generous to the model - this only refuses a model
+    // that cannot work here, not one that might be a bit tight.
+    public static readonly long MemoryHeadroomBytes = 2L * 1024 * 1024 * 1024;
+
+    // The model the message points at: the one picked for 8 GB machines (see
+    // OllamaModelEndpoints.RecommendedVisionModels).
+    public const string SmallMachineModel = "qwen3.5:4b-q4_K_M";
+
+    // Why `model` can't run here, or null when it fits or either size is unknown.
+    public static string? TooLargeReason(string model, long? modelBytes, long? hostMemoryBytes)
+    {
+        if (modelBytes is not > 0 || hostMemoryBytes is not > 0) return null;
+        if (modelBytes.Value + MemoryHeadroomBytes <= hostMemoryBytes.Value) return null;
+        var suggestion = IsSameModel(model, SmallMachineModel)
+            ? "pick a smaller model, or a cloud provider in Settings -> Vision Routing"
+            : $"pick a smaller model such as {SmallMachineModel} (3.3 GB)";
+        return $"it needs about {Gigabytes(modelBytes.Value)} GB of memory plus about " +
+               $"{Gigabytes(MemoryHeadroomBytes)} GB for Sentinel Core, and this machine has " +
+               $"{Gigabytes(hostMemoryBytes.Value)} GB - {suggestion} in Settings -> Ollama";
+    }
+
+    private static string Gigabytes(long bytes) =>
+        (bytes / (1024d * 1024 * 1024)).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Whether Ollama is on this machine, so this machine's memory is the memory that matters.
+    public static bool OllamaIsLocal(string? baseUrl) =>
+        Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) &&
+        (uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
 
     // The whole model's size, from the same public registry Ollama pulls from. Null for anything
     // that isn't a plain registry.ollama.ai name (a host-qualified model, a typo) or when the
@@ -467,7 +572,10 @@ public sealed class OllamaModelProvisioner : BackgroundService
 }
 
 // Model: what is downloading. Error: why the last attempt failed (retried every ten minutes).
-public sealed record OllamaModelDownload(string Model, int Percent, string? Error);
+// TooLarge: not downloaded at all because this machine doesn't have the memory to run it - Error
+// says how much it needs and what to pick instead. Checked again every ten minutes, so a model
+// change (or more memory) is picked up on its own.
+public sealed record OllamaModelDownload(string Model, int Percent, string? Error, bool TooLarge = false);
 
 // InUse: whether the current routing sends anything to Ollama - when false, nothing is downloaded.
 public sealed record OllamaModelStatus(string Configured, string? Active, OllamaModelDownload? Download, bool InUse = true);

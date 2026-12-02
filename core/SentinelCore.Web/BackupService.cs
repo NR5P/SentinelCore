@@ -294,6 +294,28 @@ public sealed class BackupService(
     // `restoreMachineIdentity` says whether this machine's HTTPS certificate authority and HomeKit
     // pairing may be replaced with the backup's - right when rebuilding a lost server, wrong when
     // rolling back data on one that is running fine.
+    // Direct Apple/Firebase push reads its keys from files the settings only name, and those files
+    // aren't in the backup - restoring the media box onto the Jetson (2026-12-02) brought the paths
+    // /home/media/sentinelcore-push-keys/... onto a machine that has no such folder, and nothing
+    // said so. Public so it can be tested without a restore.
+    public static List<string> MissingPushKeyNotes(PushNotificationsSettingsDto? push, Func<string, bool> fileExists)
+    {
+        var notes = new List<string>();
+        if (push is null || !push.Enabled) return notes;
+        var missing = new List<string>();
+        if (push.Apple.Enabled && !string.IsNullOrWhiteSpace(push.Apple.PrivateKeyPath) && !fileExists(push.Apple.PrivateKeyPath))
+            missing.Add($"the Apple key {push.Apple.PrivateKeyPath}");
+        if (push.Firebase.Enabled && !string.IsNullOrWhiteSpace(push.Firebase.ServiceAccountPath) && !fileExists(push.Firebase.ServiceAccountPath))
+            missing.Add($"the Firebase service account {push.Firebase.ServiceAccountPath}");
+        if (missing.Count > 0)
+            notes.Add($"Phone notifications are set up to use {string.Join(" and ", missing)}, which " +
+                      $"{(missing.Count == 1 ? "isn't" : "aren't")} on this machine - key files aren't part of a backup. Copy " +
+                      $"{(missing.Count == 1 ? "it" : "them")} over from the old server and update the path" +
+                      $"{(missing.Count == 1 ? "" : "s")} in Settings -> Push Notifications, or turn direct Apple/Firebase " +
+                      "push off there to send through the push relay instead.");
+        return notes;
+    }
+
     public async Task<RestoreResult> RestoreAsync(
         BackupDocument? document, ZipArchive? archive, bool restoreMachineIdentity, ClaimsPrincipal user, CancellationToken ct)
     {
@@ -311,7 +333,10 @@ public sealed class BackupService(
         var notes = new List<string>();
 
         if (document.Settings is not null)
+        {
             await SettingsEndpoints.ApplySnapshotAsync(document.Settings, settings, ct);
+            notes.AddRange(MissingPushKeyNotes(document.Settings.PushNotifications, File.Exists));
+        }
 
         var camerasRestored = 0;
         foreach (var camera in document.Cameras ?? [])

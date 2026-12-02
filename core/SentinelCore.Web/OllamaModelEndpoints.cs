@@ -87,8 +87,9 @@ public static class OllamaModelEndpoints
         .RequireAuthorization("AdminOnly");
     }
 
-    // state: "quick" (fast detector only), "downloading", "download-failed", "ollama-unreachable"
-    // or "full". Percent and Error only mean something while downloading / after a failure.
+    // state: "quick" (fast detector only), "downloading", "download-failed", "model-too-large" (the
+    // configured model needs more memory than this machine has, so it isn't downloaded - Error says
+    // what to pick instead), "ollama-unreachable" or "full". Percent and Error only mean something while downloading / after a failure.
     public sealed record FullAiStatus(string State, string Primary, string? Model, int Percent, string? Error);
 
     // The answer when Ollama's state doesn't matter, or null when it does - i.e. when the full
@@ -121,7 +122,8 @@ public static class OllamaModelEndpoints
         if (status?.Download is { } download)
             return download.Error is null
                 ? new FullAiStatus("downloading", primary, download.Model, download.Percent, null)
-                : new FullAiStatus("download-failed", primary, download.Model, download.Percent, download.Error);
+                : new FullAiStatus(download.TooLarge ? "model-too-large" : "download-failed",
+                    primary, download.Model, download.Percent, download.Error);
 
         if (model is not null && status!.Active is null &&
             !installed.Any(o => OllamaModelProvisioner.IsSameModel(o.Value, model)))
@@ -147,6 +149,10 @@ public static class OllamaModelEndpoints
 
     public sealed record RecommendedModel(string Name, string Size, string Note);
 
+    private static string FailedLabel(string model, OllamaModelDownload download) => download.TooLarge
+        ? $"{model} - too big for this machine, not downloaded ({download.Error})"
+        : $"{model} - download failed, retrying every 10 minutes ({download.Error})";
+
     // Public so the merge can be tested without Ollama or the main app.
     public static List<SettingsFieldOption> VisionOptions(List<SettingsFieldOption> installed, OllamaModelStatus? status)
     {
@@ -160,7 +166,7 @@ public static class OllamaModelEndpoints
             if (download is not null && OllamaModelProvisioner.IsSameModel(model.Name, download.Model))
                 label = download.Error is null
                     ? $"{model.Name} - downloading {download.Percent}%, switches over when done"
-                    : $"{model.Name} - download failed, retrying every 10 minutes ({download.Error})";
+                    : FailedLabel(model.Name, download);
             else if (pulled is not null)
                 label = $"{pulled.Label} - {model.Note}";
             else
@@ -177,7 +183,7 @@ public static class OllamaModelEndpoints
         if (download is not null && !options.Any(o => OllamaModelProvisioner.IsSameModel(o.Value, download.Model)))
             options.Insert(0, new SettingsFieldOption(download.Model, download.Error is null
                 ? $"{download.Model} - downloading {download.Percent}%, switches over when done"
-                : $"{download.Model} - download failed, retrying every 10 minutes ({download.Error})"));
+                : FailedLabel(download.Model, download)));
 
         return options;
     }

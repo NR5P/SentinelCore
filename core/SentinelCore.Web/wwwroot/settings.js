@@ -1550,6 +1550,24 @@ window.GateWatchSettings = (function () {
     return row;
   }
 
+  // The setup wizard's "restore a backup instead" sends a new install here: open BACKUP and put its
+  // file picker in view, once.
+  function openRestoreIfAsked() {
+    let asked = false;
+    try {
+      asked = sessionStorage.getItem("sentinelcore.openRestore") === "1";
+      sessionStorage.removeItem("sentinelcore.openRestore");
+    } catch {
+      return;
+    }
+    const input = document.getElementById("backup-file-input");
+    if (!asked || !input) return;
+    const section = input.closest(".settings-section");
+    section?.classList.add("open");
+    input.scrollIntoView({ block: "center" });
+    input.focus();
+  }
+
   function renderBackupSection() {
     const section = document.createElement("div");
     section.className = "settings-section";
@@ -2968,6 +2986,7 @@ window.GateWatchSettings = (function () {
       }
 
       applyMode(isAdvancedMode());
+      openRestoreIfAsked();
     } catch (err) {
       root.innerHTML = `<div class="empty-state">failed to load settings: ${err.message}</div>`;
     }

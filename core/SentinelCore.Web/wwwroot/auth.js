@@ -22,7 +22,10 @@ window.GateWatchAuth = (function () {
   function useFirstAdminMode() {
     creatingFirstAdmin = true;
     titleEl.textContent = "CREATE ADMIN ACCOUNT";
-    introEl.textContent = "Welcome to Sentinel Core. Choose the username and password for this server's admin account - you'll use them to sign in here and in the apps.";
+    // The second sentence is for a reinstall: the restore keeps the signed-in account as typed
+    // here and matches it to the backup's by username, so the old name avoids a duplicate admin.
+    introEl.textContent = "Welcome to Sentinel Core. Choose the username and password for this server's admin account - you'll use them to sign in here and in the apps. " +
+      "Moving from another Sentinel Core server? Use the same username as your admin account there, then restore its backup on the next screen.";
     confirmRow.classList.remove("hidden");
     passwordInput.autocomplete = "new-password";
     submitBtn.textContent = "create account";

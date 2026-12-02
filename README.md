@@ -262,8 +262,12 @@ sudo ./install.sh
 
 It installs what it needs (ffmpeg, go2rtc, Ollama; the 4.3 GB vision model downloads only if you
 pick it in the setup wizard), sets up systemd services
-and prints the dashboard address. Open that address to create the admin account. macOS and Windows
-installs currently build from source; see [core/docs/DEPLOYMENT.md](core/docs/DEPLOYMENT.md).
+and prints the dashboard address. Open that address to create the admin account. Moving from
+another Sentinel Core server? The setup wizard's first page has **restore a backup instead**; see
+[Restoring onto a replacement machine](core/docs/DEPLOYMENT.md#restoring-onto-a-replacement-machine) in the
+deployment guide. An NVIDIA Jetson Orin Nano runs it too, with the AI on its GPU - see
+[The NVIDIA Jetson Orin Nano](core/docs/DEPLOYMENT.md#the-nvidia-jetson-orin-nano-8-gb). macOS and
+Windows installs currently build from source; see [core/docs/DEPLOYMENT.md](core/docs/DEPLOYMENT.md).
 
 ![Settings, searched for "vision"](docs/screenshots/settings.jpg)
 

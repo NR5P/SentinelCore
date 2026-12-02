@@ -2052,9 +2052,14 @@ The full list below covers both modes:
   mention, other people are signed out and log back in with the password from the backup, and
   **your own account is left untouched** so a backup whose admin password nobody remembers can't
   lock you out mid-restore. Tick **This is a replacement server** only when restoring onto a new
-  machine that replaces a lost one — that also brings back the certificate authority (so your
-  devices trust the new machine) and the HomeKit pairing; restart the dashboard and HomeKit
-  service afterwards. **Not included:** event history, captured images and recorded video.
+  machine that replaces an old or lost one — that also brings back the certificate authority (so
+  your devices trust the new machine) and the HomeKit pairing; turn the old server off, then
+  restart the dashboard and HomeKit service. On a brand-new install the setup wizard's first page
+  has **restore a backup instead**, which goes straight here. The restore lists anything that
+  belongs to the old machine rather than the backup: an AI model too big for this one, push
+  notification key files, library folders. DEPLOYMENT.md, *Restoring onto a replacement
+  machine*, has the whole move step by step. **Not included:** event history, captured images
+  and recorded video.
   Backups from older versions still restore; they simply bring the sections they have.
 - **Nightly Auto Export** — does the above for you every night: writes the full backup to a
   folder (this machine, a mounted network share, or a Windows `\\server\share`) or over SFTP to

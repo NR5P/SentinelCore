@@ -95,7 +95,13 @@ you'd rather do it by hand.
   for the Cameras/Live/Events tabs (it shells out to ffmpeg for HLS streaming, snapshot capture,
   and clip extraction), and by Movies & TV, Music and Podcasts (see
   [section 6a](#6a-what-the-media-files-and-home-features-need-on-the-server)). The distro
-  package is enough: Ubuntu 26.04's ffmpeg 8.0 is what the reference box runs.
+  package is enough: Ubuntu 26.04's ffmpeg 8.0 is what the reference box runs. It must be able to
+  open RTSP streams - `ffmpeg -hide_banner -protocols | grep -w rtsp` prints `rtsp` - and some
+  builds can't: **NVIDIA's Jetson package repository ships an ffmpeg built without network
+  support and ranks it above Ubuntu's**, so a plain `apt-get install ffmpeg` on a Jetson gets a
+  binary on which every trigger zone fails with `Option not found`. The Linux installers check
+  this and offer to switch to the distribution's build (see
+  [The NVIDIA Jetson Orin Nano](#the-nvidia-jetson-orin-nano-8-gb)).
 - Optional: **whisper.cpp** (`whisper-cli`) and a `ggml-*.bin` model, only if you want the
   server to write podcast transcripts (off by default)
 - Optional, Linux only: the **movie downloads** stack (a VPN, Prowlarr, qBittorrent), installed
@@ -135,6 +141,43 @@ downloads it by itself on startup. The same goes for picking a different model i
 **Settings → Ollama → Model** - the list includes recommended models that aren't downloaded yet;
 pick one, save, and it downloads in the background while alerts keep using the current model,
 then switches over when the download finishes. Reopen the list to see its progress.
+
+A model this machine can't hold isn't downloaded at all. When Ollama runs on the same machine,
+the server compares the model's download size plus about 2 GB for Sentinel Core itself with the
+machine's memory; a model that doesn't fit shows as *too big for this machine, not downloaded*
+in the list and in the dashboard banner, with the model to pick instead, and alerts stay on
+whatever was working. This matters most after restoring a backup from a bigger server, which
+brings that server's model name along with every other setting (`gemma4:e4b-it-qat`, 6 GB, on an
+8 GB Jetson). An Ollama on another machine isn't checked - its memory is its own.
+
+#### The NVIDIA Jetson Orin Nano (8 GB)
+
+A Jetson Orin Nano runs the whole server - both services, the camera watchers and the vision
+model on its GPU - at about 20 seconds per analysed alert, against roughly two minutes on a
+CPU-only PC. Installed and measured on JetPack 7.2 (Ubuntu 24.04), 2026-12-01:
+
+- **Headless.** Turn the desktop off (`sudo systemctl set-default multi-user.target`); it costs
+  1-1.5 GB the model needs. The dashboard is used from other devices as usual.
+- **Boot from an NVMe SSD**, not the SD card. The 8 GB is shared by the CPU and the GPU and the
+  GPU's part can't swap; a swap file on the SSD is still worth having for everything else.
+- **Bundle:** `SentinelCore-linux-arm64.zip` (built with `PLATFORMS=linux-arm64
+  ./scripts/publish-release.sh`; the published releases are x64 only for now).
+- **Ollama:** the stock installer (`curl -fsSL https://ollama.com/install.sh | sh`) finds the
+  GPU through its CUDA 13 runner. `ollama ps` should say `100% GPU` once a model is loaded.
+- **Model:** `qwen3.5:4b-q4_K_M` (3.3 GB), set as both the vision model and the chat model (one
+  model fits; two would be swapped in and out). `gemma4:e4b-it-qat` doesn't fit, and the server
+  refuses to download it here. Prompt profiles written for Gemma work with it, but a gate profile
+  rewritten as a short step-by-step procedure (decide the gate state first, then where each
+  person and vehicle is, then apply the notify rules) did clearly better in testing: every real
+  arrival caught across 57 hand-labelled gate photos.
+- **Memory limits for Ollama** are written by the installers on any machine under 12 GB: one
+  loaded model, one request at a time, flash attention and an 8-bit KV cache
+  (`/etc/systemd/system/ollama.service.d/sentinelcore-low-memory.conf`). With the prompt cache
+  off as well (below), the model holds steady at about 5.2 GB and the whole board peaks near
+  5.9 GB while analysing.
+- **ffmpeg:** answer *y* when the installer says the installed ffmpeg can't open network camera
+  streams. It pins Ubuntu's build in `/etc/apt/preferences.d/sentinelcore-ffmpeg` so NVIDIA's
+  doesn't come back on the next upgrade.
 
 #### Turn off Ollama's prompt cache (the installers do this for you)
 
@@ -1438,6 +1481,16 @@ doesn't clear it, find and kill any stale `MSBuild.dll` / `VBCSCompiler` process
 at a working pair (section 6). A movie whose picture jumps back and forth is a file stamped in
 decode order: see [section 6a](#movies--tv) for what this ffmpeg can repair on the fly.
 
+**Trigger zones never fire, and the log says `Error splitting the argument list: Option not
+found`.** The installed ffmpeg can't open RTSP streams - NVIDIA's Jetson build is the usual one.
+`ffmpeg -hide_banner -protocols | grep -w rtsp` prints nothing on it. Re-run the installer
+(`cd /opt/sentinelcore && sudo ./install.sh`) and answer *y* when it offers your distribution's
+ffmpeg; see [The NVIDIA Jetson Orin Nano](#the-nvidia-jetson-orin-nano-8-gb).
+
+**The dashboard says the AI model is too big for this machine.** It was picked - often by a
+restored backup from a bigger server - with more memory than this machine has, so it wasn't
+downloaded. Pick a smaller one in Settings → Ollama; `qwen3.5:4b-q4_K_M` runs on 8 GB.
+
 **Movie downloads say the VPN isn't connected.** `cat /run/sentinelcore-vpn/status.json` and
 `journalctl -u sentinelcore-vpn -n 50`; [section 8d](#8d-movie-downloads-linux-optional) lists
 the usual causes (an expired Mullvad account, AppArmor, MTU). Re-running
@@ -1693,15 +1746,46 @@ What is still **not** in any backup, deliberately:
 | A schedule's next-due time, a gate's last seen state | Worked out afresh on the restored install, so nothing fires for things that "should" have happened while it was down. |
 | An HTTPS certificate you configured by hand (a real domain certificate) | Only the certificate authority this server generated for itself is backed up. Keep your own certificate files wherever you got them. |
 
-**Restoring onto a replacement machine:** install as normal, create the admin account, then
-**Settings → Backup → Restore from backup**, pick the file, enter its passphrase if it has one,
-and tick **This is a replacement server**. Keep the main SentinelCore service running during the
-restore - the devices, rules and schedules are written through it, and a restore that includes
-them is refused, with nothing changed, if it can't be reached. Afterwards restart the dashboard
-(`sudo systemctl restart sentinelcore-web`) so it serves a certificate from the restored
-authority, and the HomeKit service (`sudo systemctl restart sentinelcore-homekit`) so the Home
-app finds the bridge it already knows. Devices that trusted the old server then trust this one
-with no re-setup.
+### Restoring onto a replacement machine
+
+Moving to new hardware, or rebuilding a lost server:
+
+1. On the old server, **Settings → Backup → download full backup**. If the old server is
+   already gone, use the newest file from Nightly Auto Export.
+2. Install on the new machine as normal, then open its dashboard and create the admin account.
+   Use the **same username** as your admin account on the old server: the restore leaves the
+   account you are signed in as exactly as you just set it, and matches it by name.
+3. On the first page of the setup wizard, click **restore a backup instead**. It skips the
+   rest of the wizard (the restored settings replace it anyway) and opens Settings → Backup.
+4. Pick the file, enter its passphrase if it has one, tick **This is a replacement server**,
+   and restore. Keep the main SentinelCore service running during the restore - the devices,
+   rules and schedules are written through it, and a restore that includes them is refused, with
+   nothing changed, if it can't be reached.
+5. **Turn the old server off** (on Linux: `sudo systemctl disable --now sentinelcore
+   sentinelcore-web sentinelcore-homekit`), or at least its alerts and HomeKit. Otherwise every
+   alert arrives twice and Apple Home sees two copies of one bridge.
+6. Restart the new server's services so the dashboard serves a certificate from the restored
+   authority and the Home app finds the bridge it already knows:
+   `sudo systemctl restart sentinelcore sentinelcore-web sentinelcore-homekit`. Devices that
+   trusted the old server then trust this one with no re-setup.
+7. Read the notes the restore printed, and check the things that belong to the machine rather
+   than to the backup:
+   - **The vision model.** The old server's model comes back with the settings. If it is too big
+     for this machine the dashboard says so and it isn't downloaded - pick a smaller one in
+     Settings → Ollama (and the chat model in Settings → TELEGRAM CHAT → Model, so only one
+     model is ever loaded).
+   - **Push notification key files.** Direct Apple and Firebase push read their keys from files
+     the settings only name, and key files are not in a backup. The restore names any that are
+     missing; copy them from the old server and fix the paths in Settings → Push Notifications,
+     or turn direct push off there to send through the push relay.
+   - **Folders**: movie, music and Family Files libraries, and a Nightly Auto Export folder, are
+     paths on the old machine. Mount them at the same paths or edit them.
+   - **Everyone signs in again**, including wall kiosks, and the apps need the new server's
+     address if they were set to the old one by IP. Phones register for notifications again the
+     first time their app connects.
+
+Images, alert history and recordings stay behind - a restored server starts with an empty
+Events tab.
 
 ### Nightly Auto Export
 

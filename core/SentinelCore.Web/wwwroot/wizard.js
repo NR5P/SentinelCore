@@ -21,7 +21,14 @@ window.GateWatchWizard = (function () {
           to be notified.</p>
           <p>Everything here can also be changed later in SETTINGS - nothing here is final,
           and every step past this one can be skipped if you'd rather configure it yourself
-          afterward.</p>`;
+          afterward.</p>
+          <p class="wizard-hint">Moving from another Sentinel Core server? Skip all of this and
+          restore its backup instead - cameras, trigger zones, accounts and settings come over in
+          one go. Images and alert history stay behind.</p>
+          <button type="button" id="wizard-restore-btn" class="btn">restore a backup instead</button>`;
+        // The rest of the wizard would only be overwritten by the restore, and its API key step
+        // can't be skipped - so a reinstall used to mean clicking through every step first.
+        document.getElementById("wizard-restore-btn").addEventListener("click", restoreInstead);
       }
     },
     {
@@ -639,6 +646,10 @@ window.GateWatchWizard = (function () {
       note.textContent = `The full AI didn't download (${status.error}). It retries every 10 minutes on its ` +
         "own, and alerts use quick detection meanwhile - the banner at the top shows how it's going.";
       note.className = "wizard-status-bad";
+    } else if (status.state === "model-too-large") {
+      note.textContent = `The full AI model ${status.model} is too big for this machine, so it wasn't downloaded: ` +
+        `${status.error}. Alerts use quick detection until then.`;
+      note.className = "wizard-status-bad";
     } else if (status.state === "quick") {
       note.textContent = "Alerts are on quick detection. For full descriptions, use the banner at the top " +
         "of the dashboard to switch to the full AI whenever you're ready.";
@@ -768,6 +779,22 @@ window.GateWatchWizard = (function () {
     }
     stepIndex++;
     await renderStep();
+  }
+
+  // Marks setup done and lands on SETTINGS -> BACKUP with its restore picker in view; settings.js
+  // picks the flag up once its sections exist. The restored settings bring the old server's own
+  // setup state with them.
+  async function restoreInstead() {
+    clearTimeout(fullAiPoll);
+    await fetch("/api/setup/complete", { method: "POST" });
+    try {
+      sessionStorage.setItem("sentinelcore.openRestore", "1");
+    } catch {
+      // Storage blocked: the reload still lands on SETTINGS, just without BACKUP opened.
+    }
+    overlay.classList.add("hidden");
+    location.hash = "settings";
+    window.location.reload();
   }
 
   async function skip() {

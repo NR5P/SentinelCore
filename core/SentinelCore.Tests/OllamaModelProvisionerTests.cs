@@ -164,6 +164,124 @@ public sealed class OllamaModelProvisionerTests
         await provisioner.StopAsync(ct);
     }
 
+    private const long GiB = 1024L * 1024 * 1024;
+    // The 8 GB Jetson Orin Nano's MemTotal (7485 MB).
+    private const long JetsonMemory = 7485L * 1024 * 1024;
+    private const string E4bManifest = """{"config":{"size":1000},"layers":[{"size":6400000000}]}""";
+
+    // 2026-12-01: restoring the 16 GB media box's backup onto the 8 GB Jetson would have brought
+    // gemma4:e4b (6 GB) along with every other setting, and the new server would have pulled it and
+    // then run out of memory the first time it loaded. It isn't pulled; alerts stay on what works.
+    [Fact]
+    public async Task AModelTooBigForThisMachine_IsNotDownloaded_AndSaysWhatToPickInstead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new ChangingOptions(new OllamaOptions { Model = "qwen3.5:4b-q4_K_M" });
+        var ollama = new FakeOllama("qwen3.5:4b-q4_K_M") { Manifest = E4bManifest };
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://localhost:11434/") };
+        using var provisioner = new OllamaModelProvisioner(
+            http, options, NullLogger<OllamaModelProvisioner>.Instance, hostMemoryBytes: () => JetsonMemory);
+
+        await provisioner.StartAsync(ct);
+        await WaitFor(() => provisioner.Status.Active == "qwen3.5:4b-q4_K_M", ct);
+        options.Set(new OllamaOptions { Model = "gemma4:e4b-it-qat" });
+
+        await WaitFor(() => provisioner.Status.Download?.TooLarge == true, ct);
+        Assert.Null(ollama.PulledModel);
+        Assert.Equal("qwen3.5:4b-q4_K_M", provisioner.ModelForAlerts);
+        var reason = provisioner.Status.Download!.Error!;
+        Assert.Contains("6 GB", reason);
+        Assert.Contains("7.3 GB", reason);
+        Assert.Contains("qwen3.5:4b-q4_K_M", reason);
+
+        await provisioner.StopAsync(ct);
+    }
+
+    // 2026-12-02, the first Jetson restore: the restore's routing change woke this before its model
+    // landed, and it started pulling the fresh install's default 4.3 GB model with no way to stop.
+    [Fact]
+    public async Task ChangingTheModelMidDownload_StopsTheOldDownload()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new ChangingOptions(new OllamaOptions { Model = "gemma4:e2b-it-qat" });
+        var ollama = new FakeOllama("qwen3.5:4b-q4_K_M");
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://localhost:11434/") };
+        using var provisioner = new OllamaModelProvisioner(http, options, NullLogger<OllamaModelProvisioner>.Instance);
+
+        await provisioner.StartAsync(ct);
+        await WaitFor(() => provisioner.Status.Download?.Percent == 50, ct);
+
+        options.Set(new OllamaOptions { Model = "qwen3.5:4b-q4_K_M" });
+
+        await WaitFor(() => provisioner.ModelForAlerts == "qwen3.5:4b-q4_K_M" && provisioner.Status.Download is null, ct);
+        Assert.Null(ollama.PulledModel);
+        await provisioner.StopAsync(ct);
+    }
+
+    // A remote Ollama has its own memory; this machine's says nothing about it.
+    [Fact]
+    public async Task ARemoteOllama_IsNotJudgedByThisMachinesMemory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new ChangingOptions(new OllamaOptions { Model = "gemma4:e4b-it-qat", BaseUrl = "http://192.168.10.8:11434" });
+        var ollama = new FakeOllama { Manifest = E4bManifest };
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://192.168.10.8:11434/") };
+        using var provisioner = new OllamaModelProvisioner(
+            http, options, NullLogger<OllamaModelProvisioner>.Instance, hostMemoryBytes: () => JetsonMemory);
+
+        await provisioner.StartAsync(ct);
+        await WaitFor(() => provisioner.Status.Download is { TooLarge: false, Error: null }, ct);
+        ollama.FinishPull();
+        await WaitFor(() => ollama.PulledModel == "gemma4:e4b-it-qat" && provisioner.Status.Download is null, ct);
+        Assert.Equal("gemma4:e4b-it-qat", provisioner.ModelForAlerts);
+        await provisioner.StopAsync(ct);
+    }
+
+    [Theory]
+    [InlineData(6.4, 7.3, true)]    // gemma4:e4b on the Jetson
+    [InlineData(3.3, 7.3, false)]   // qwen3.5:4b on the Jetson - measured, works
+    [InlineData(4.3, 7.3, false)]   // gemma4:e2b on the Jetson - tight, but not refused
+    [InlineData(6.4, 15.6, false)]  // gemma4:e4b on the 16 GB media box
+    [InlineData(3.3, 3.7, true)]    // anything real on a 4 GB Raspberry Pi
+    public void TooLarge_OnlyWhenTheModelCannotFitBesideSentinelCore(double modelGb, double hostGb, bool tooLarge) =>
+        Assert.Equal(tooLarge, OllamaModelProvisioner.TooLargeReason("m", (long)(modelGb * GiB), (long)(hostGb * GiB)) is not null);
+
+    [Fact]
+    public void TooLarge_IsNeverClaimedOnAnUnknownSize()
+    {
+        Assert.Null(OllamaModelProvisioner.TooLargeReason("m", null, JetsonMemory));
+        Assert.Null(OllamaModelProvisioner.TooLargeReason("m", 9 * GiB, null));
+    }
+
+    [Fact]
+    public void TooLarge_ForTheSmallModelItself_SuggestsSomethingElse() =>
+        Assert.DoesNotContain("such as qwen3.5",
+            OllamaModelProvisioner.TooLargeReason("qwen3.5:4b-q4_K_M", (long)(3.3 * GiB), 4 * GiB));
+
+    [Theory]
+    [InlineData("http://127.0.0.1:11434", true)]
+    [InlineData("http://localhost:11434/", true)]
+    [InlineData("http://[::1]:11434", true)]
+    [InlineData("http://192.168.10.8:11434", false)]
+    [InlineData("not a url", false)]
+    public void OllamaIsLocal_OnlyForThisMachine(string baseUrl, bool local) =>
+        Assert.Equal(local, OllamaModelProvisioner.OllamaIsLocal(baseUrl));
+
+    [Fact]
+    public void TooLargeModel_ShowsAsItsOwnState_NotAFailedDownload()
+    {
+        var status = new OllamaModelStatus("gemma4:e4b-it-qat", "qwen3.5:4b-q4_K_M",
+            new OllamaModelDownload("gemma4:e4b-it-qat", 0, "it needs about 6 GB", TooLarge: true));
+
+        var state = OllamaModelEndpoints.FullAiState("ollama", [new("qwen3.5:4b-q4_K_M", "qwen3.5:4b-q4_K_M")], status);
+        Assert.Equal("model-too-large", state.State);
+        Assert.Equal("it needs about 6 GB", state.Error);
+
+        var label = OllamaModelEndpoints.VisionOptions([], status).Single(o => o.Value == "gemma4:e4b-it-qat").Label;
+        Assert.Contains("too big for this machine", label);
+        Assert.DoesNotContain("retrying", label);
+    }
+
     [Theory]
     [InlineData("gemma4:e2b-it-qat", "https://registry.ollama.ai/v2/library/gemma4/manifests/e2b-it-qat")]
     [InlineData("llava", "https://registry.ollama.ai/v2/library/llava/manifests/latest")]

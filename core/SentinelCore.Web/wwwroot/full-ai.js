@@ -48,6 +48,12 @@ window.GateWatchFullAi = (function () {
           "retrying every 10 minutes - alerts use quick detection meanwhile.";
         banner.classList.add("full-ai-banner-bad");
         return true;
+      case "model-too-large":
+        text.textContent = `the full AI model (${status.model}) is too big for this machine, so it wasn't downloaded: ` +
+          `${status.error}. alerts use quick detection meanwhile.`;
+        banner.appendChild(button("open settings", openVisionSettings));
+        banner.classList.add("full-ai-banner-bad");
+        return true;
       case "ollama-unreachable":
         text.textContent = "Ollama isn't running, so alerts can't be analyzed. start it, or pick another option in SETTINGS -> VISION ROUTING.";
         banner.appendChild(button("open settings", openVisionSettings));
