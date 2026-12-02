@@ -14,6 +14,8 @@ public static class ChatEndpoints
     {
         app.MapPost("/api/chat/ask", async (
             ChatQuestionRequest request,
+            HttpContext context,
+            ChatActions actions,
             IHttpClientFactory httpClientFactory,
             AppSettingsFile mainAppSettings,
             IConfiguration configuration,
@@ -22,6 +24,11 @@ public static class ChatEndpoints
         {
             if (string.IsNullOrWhiteSpace(request.Question))
                 return Results.BadRequest(new { error = "A question is required." });
+
+            // "Remind me to...", "add ... to my calendar", "turn off the office lights": done here,
+            // by rules, before anything reaches the AI. Everything else is a question as before.
+            if (await actions.TryCarryOutAsync(request.Question, OrganizerEndpoints.UserOf(context), ct) is { } done)
+                return Results.Ok(new { answer = done.Answer, undo = done.Undo });
 
             var bridge = await mainAppSettings.GetSectionAsync<BridgeSettingsDto>("Bridge", ct);
             if (bridge is null || string.IsNullOrWhiteSpace(bridge.ApiKey))
@@ -55,6 +62,10 @@ public static class ChatEndpoints
                 return Results.Json(new { error = "Could not reach the main app." }, statusCode: 502);
             }
         }).RequireAuthorization();
+
+        app.MapPost("/api/chat/undo", async (ChatUndo undo, HttpContext context, ChatActions actions, CancellationToken ct) =>
+            Results.Ok(new { answer = (await actions.UndoAsync(undo, OrganizerEndpoints.UserOf(context), ct)).Answer }))
+            .RequireAuthorization();
     }
 
     private sealed record ChatAnswerResponse(string? Answer);

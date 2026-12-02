@@ -192,7 +192,7 @@ Some things are not protocol but must behave the same on every surface, so their
 | file | what | read by |
 |---|---|---|
 | `core/docs/note-checklist-cases.json` | Note checklists: a checklist item is a plain Markdown line `- [ ] milk` / `- [x] milk` in `body`; what progress, adding, removing, clearing ticked items, making a checklist and Enter on an item do to the text. | web (`note-checklist.test.js`), `OrganizerKit` `NoteChecklistTests`, Android `NoteChecklistTest`, Windows `NoteChecklistTests` |
-| `core/docs/voice-phrase-cases.json` | A spoken reminder split into `title` and `due` (the Reminders microphone button). | web (`voice-phrase.test.js`), `OrganizerKit` `VoicePhraseTests`, Android `VoicePhraseTest` |
+| `core/docs/voice-phrase-cases.json` | A spoken reminder split into `title` and `due` (the Reminders microphone button, and the dashboard ask box's "remind me to..." / calendar requests). | web (`voice-phrase.test.js`), server `VoicePhraseTests` (`SentinelCore.Web/VoicePhrase.cs`), `OrganizerKit` `VoicePhraseTests`, Android `VoicePhraseTest` |
 | `core/docs/quick-capture-cases.json` | A Quick Add widget line ("put dentist on my calendar Friday from 2 to 3pm") becoming a reminder, note or event, with its `due` or `start`/`end`. | `OrganizerKit` `QuickCaptureTests`, Android `QuickCaptureTest` |
 
 Siri (App Intents on iPhone/iPad/Mac), Android voice shortcuts, the Quick Add widget and the share extension all create ordinary items in the device's local copy, which then sync like any other edit. Siri, the voice shortcuts and the Apple Reminders import refuse to add anything until the device has synced once and knows the person's spaces; before that the default space would be `family`, where everyone sees it.

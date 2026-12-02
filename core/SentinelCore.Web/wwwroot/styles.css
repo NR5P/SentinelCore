@@ -365,6 +365,11 @@ main {
   color: var(--text);
 }
 
+.ask-answer .ask-undo {
+  margin-left: 8px;
+  vertical-align: baseline;
+}
+
 .ask-answer.hidden {
   display: none;
 }

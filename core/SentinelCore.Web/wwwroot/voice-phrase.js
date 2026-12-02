@@ -4,7 +4,8 @@
 // is instant and works with no server.
 //
 // The phone apps have the same rules: ios/OrganizerKit VoicePhrase.swift and android
-// organizer/VoicePhrase.kt. All three test suites read core/docs/voice-phrase-cases.json, so a
+// organizer/VoicePhrase.kt, and the server has them for the ask box (SentinelCore.Web/VoicePhrase.cs).
+// All four test suites read core/docs/voice-phrase-cases.json, so a
 // phrase means the same thing wherever it was heard. Change them together.
 //
 // Loads in the dashboard as window.SentinelVoicePhrase, and in Node (for the tests) as a module.

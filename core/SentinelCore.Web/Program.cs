@@ -218,6 +218,8 @@ builder.Services.AddSingleton(new OrganizerBlobStore(camerasRoot));
 builder.Services.AddSingleton(sp => new OrganizerPushNudger(
     sp.GetRequiredService<AppSettingsFile>(), sp.GetRequiredService<PushNotificationDispatcher>(), sp.GetRequiredService<ILogger<OrganizerPushNudger>>()));
 builder.Services.AddHostedService<OrganizerBlobSweepWorker>();
+// The ask box's "remind me to...", "add ... to my calendar", "turn off the lights" - see ChatCommands.
+builder.Services.AddSingleton<ChatActions>();
 // Movies & TV - the family media library behind the Movies tab (MediaEndpoints, core/docs/MOVIES.md).
 // Artwork fetched from TMDB and extracted subtitles are caches beside media.db; HLS sessions get
 // their own folder, wiped at startup because no session survives a restart.

@@ -27,8 +27,8 @@ Shared contracts that more than one part implements:
 - [`core/docs/ORGANIZER_SYNC.md`](../core/docs/ORGANIZER_SYNC.md) is the Organizer's sync protocol,
   implemented by the server, the dashboard and all four apps.
 - [`core/docs/voice-phrase-cases.json`](../core/docs/voice-phrase-cases.json) holds the
-  spoken-reminder examples ("call mom tomorrow at 5") that the OrganizerKit, Android and dashboard
-  phrase parsers are all tested against.
+  spoken-reminder examples ("call mom tomorrow at 5") that the OrganizerKit, Android, dashboard
+  and server (ask box) phrase parsers are all tested against.
 - [`core/docs/quick-capture-cases.json`](../core/docs/quick-capture-cases.json) does the same for
   Quick Add ("put X on my calendar Friday from 2 to 3pm"), read by the OrganizerKit and Android
   tests.

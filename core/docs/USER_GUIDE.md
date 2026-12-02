@@ -265,6 +265,26 @@ here too), just usable without a Telegram account. Questions about your cameras 
 seconds; how-to/configuration questions read through part of this guide first and can take
 closer to a minute on a modest local machine - both are normal.
 
+**Tell it to do something.** The same box also does a few things when you say so:
+
+- **Reminders** - "remind me to call mom tomorrow at 5", "add a reminder to renew the truck
+  registration Friday"
+- **Calendar events** - "add the dentist to my calendar Friday at 3pm", "put vet appointment on
+  the calendar tomorrow at 10am for 2 hours", "schedule haircut Monday at 2:30" (one hour unless
+  you say how long; no time makes it an all-day event; no day at all and it asks which day)
+- **Notes** - "make a note that the gate code changes next week", "note: chickens need more feed"
+- **Lights, switches, plugs and fans** in the Device Hub - "turn off the office lights", "switch
+  the fireplace fan on". Gates, garage doors, locks and covers are deliberately left out: those
+  open the house, so they stay in the Device Hub where pressing them is on purpose.
+
+These are recognised by plain rules, not by the AI, so they happen instantly and the date always
+comes out the way the Organizer's mic button reads it (same rules, same days). Reminders, events
+and notes go into your own personal space - or Family when login is off - exactly as if you'd
+typed them into the Organizer, and every app picks them up on its next sync. The answer says
+what was done, with an **undo** button that takes it straight back. Anything the rules don't
+recognise as a request is asked as a question instead, so a near-miss costs you an answer, never
+a wrong entry. These work even with Telegram Chat turned off, since no AI is involved.
+
 **Searching and filtering.** Above the list is a filter bar:
 
 - A text box that searches the AI's description (e.g. searching "package" finds every event

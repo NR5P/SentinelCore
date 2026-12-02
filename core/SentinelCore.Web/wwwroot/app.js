@@ -470,12 +470,42 @@ async function askQuestion() {
     askAnswerEl.textContent = response.ok
       ? payload.answer
       : (payload.error || "Could not get an answer just now.");
+    // A request the server carried out ("remind me to...", "turn off the office lights") comes
+    // back with what it takes to take it back again.
+    if (response.ok && payload.undo) {
+      askAnswerEl.append(" ");
+      askAnswerEl.append(askUndoButton(payload.undo));
+      askInput.value = "";
+    }
   } catch {
     askAnswerEl.classList.remove("thinking");
     askAnswerEl.textContent = "Network error while asking.";
   } finally {
     askBtn.disabled = false;
   }
+}
+
+function askUndoButton(undo) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn-small ask-undo";
+  button.textContent = "undo";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/chat/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(undo)
+      });
+      const payload = await response.json().catch(() => ({}));
+      askAnswerEl.textContent = payload.answer || payload.error || "Could not undo that just now.";
+    } catch {
+      askAnswerEl.textContent = "Network error while undoing.";
+      button.disabled = false;
+    }
+  });
+  return button;
 }
 
 askBtn.addEventListener("click", askQuestion);
