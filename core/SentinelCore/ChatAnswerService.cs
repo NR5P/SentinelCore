@@ -65,12 +65,35 @@ public sealed class ChatAnswerService
     // model's attention. The cost is a plain keyword heuristic instead of true intent
     // detection - it won't be perfect on a question that genuinely needs both, but it's right
     // for the overwhelming majority of real questions in either direction.
-    private static readonly string[] HowToKeywords =
+    // Phrases that make a question about using the app whatever else it mentions: "how do I turn
+    // off alerts for the coop" names a camera and alerts, but wants the manual.
+    private static readonly string[] HowToPhrases =
     [
         "how do i", "how to", "how can i", "how does", "turn on", "turn off", "enable", "disable",
         "configure", "configuration", "setting", "settings", "set up", "setup", "where is",
-        "where can i", "what is", "what does", "explain", "documentation", "feature", "option"
+        "where can i", "documentation", "feature", "option"
     ];
+
+    // Words that only make sense about what the cameras saw. They outrank the weak how-to words
+    // below: on the Jetson (2026-12-02) "What is the last thing the gate camera saw?" and
+    // "Explain what happened at the gate around noon" were both sent to the User Guide on the
+    // strength of "what is" and "explain", and the answer told the owner to go and look at the
+    // Events tab.
+    private static readonly string[] EventWords =
+    [
+        "today", "tonight", "yesterday", "last night", "this morning", "this afternoon", "this evening",
+        "morning", "afternoon", "evening", "noon", "midnight", "earlier", "recent", "recently", "last",
+        "latest", "ago", "when", "happen", "happened", "happening", "saw", "see", "seen", "spotted",
+        "came", "come", "arrive", "arrived", "arrival", "left", "leave", "deliver", "delivery",
+        "delivered", "package", "visitor", "anyone", "anybody", "someone", "somebody", "person",
+        "people", "car", "truck", "vehicle", "animal", "dog", "cat", "deer", "motion", "alert",
+        "alerts", "event", "events", "triggered", "monday", "tuesday", "wednesday", "thursday",
+        "friday", "saturday", "sunday", "open", "opened", "closed"
+    ];
+
+    // Asking what something is or explaining it, with nothing that points at events: "what does
+    // the AI speed card show?" is about the app.
+    private static readonly string[] WeakHowToPhrases = ["what is", "what does", "what are", "explain"];
 
     public async Task<string> AnswerAsync(string question, CancellationToken cancellationToken)
     {
@@ -86,19 +109,43 @@ public sealed class ChatAnswerService
         return answer.Length > 4000 ? answer[..4000] : answer;
     }
 
-    private static bool LooksLikeHowToQuestion(string question)
+    // Public so the routing can be tested on its own. A question goes to exactly one context: the
+    // User Guide for how-to phrasing, otherwise the event log - which is also the default, since
+    // what the cameras saw is what the box is mostly asked about.
+    public static bool LooksLikeHowToQuestion(string question)
     {
-        var lowered = question.ToLowerInvariant();
-        return HowToKeywords.Any(lowered.Contains);
+        var lowered = " " + Regex.Replace(question.ToLowerInvariant(), @"[^a-z0-9' ]+", " ") + " ";
+        bool Has(string phrase) => lowered.Contains(" " + phrase + " ", StringComparison.Ordinal);
+
+        if (HowToPhrases.Any(Has)) return true;
+        if (EventWords.Any(Has)) return false;
+        return WeakHowToPhrases.Any(Has);
     }
+
+    // Motion triggers the AI looked at and found nothing in ("No person, vehicle, or animal
+    // detected."). On the Jetson they were half of a day's log, crowding out what actually
+    // happened; they are summarised as a count per camera instead, so "how many times did the coop
+    // camera go off" still has its answer.
+    public static bool FoundNothing(AlertEventRecord e) =>
+        string.Equals(e.EventType, "none", StringComparison.OrdinalIgnoreCase) && e.NotificationRecommended != true;
+
+    public static string NothingFoundSummary(IReadOnlyList<AlertEventRecord> nothingFound) =>
+        nothingFound.Count == 0
+            ? ""
+            : "Also, motion set off these cameras but nothing was found in the picture (wind, shadows, light changes): " +
+              string.Join(", ", nothingFound.GroupBy(e => e.Camera).Select(g => $"{g.Key} {g.Count()} time{(g.Count() == 1 ? "" : "s")}")) + ".";
 
     private async Task<string> BuildEventLogPromptAsync(TelegramChatOptions chatOptions, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.Now;
         var events = await _eventStore.GetEventsAsync(now.AddDays(-chatOptions.LookbackDays), now, cancellationToken);
 
-        var recent = events
+        var completed = events
             .Where(e => string.Equals(e.Status, "completed", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var nothingFound = completed.Where(FoundNothing).ToList();
+        var recent = completed
+            .Where(e => !FoundNothing(e))
             .OrderByDescending(e => e.OccurredAt)
             .Take(chatOptions.MaxEventsInContext)
             .OrderBy(e => e.OccurredAt)
@@ -124,12 +171,15 @@ public sealed class ChatAnswerService
             each line starts with its own date in the same format as today's date above. When the
             question refers to "today", "yesterday", or a specific day, compare the log line's date
             against today's date above exactly - don't assume every line in the log happened today.
-            Mention every relevant event in the log, not just the first one. Reply concisely and
-            conversationally, no markdown. If the log doesn't contain the answer, say so plainly instead
-            of guessing.
+            Times of day: morning is 05:00-11:59, afternoon 12:00-16:59, evening 17:00-20:59, night
+            21:00-04:59, and "last night" runs from yesterday evening to this morning - only use lines
+            whose time falls in the part of the day asked about. Mention every relevant event in the
+            log, not just the first one. Reply concisely and conversationally, no markdown. If the log
+            doesn't contain the answer, say so plainly instead of guessing.
 
             Event log:
             {TelegramChatWorker.BuildEventLog(recent)}
+            {NothingFoundSummary(nothingFound)}
             """;
     }
 

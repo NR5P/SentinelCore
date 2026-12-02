@@ -2083,6 +2083,52 @@ public sealed class BasicTests
         Assert.DoesNotContain("Event log:", chatClient.LastSystemPrompt);
     }
 
+    // 2026-12-02 on the Jetson: the first two were answered from the User Guide ("check the
+    // EVENTS tab") because "what is" and "explain" counted as how-to on their own.
+    [Theory]
+    [InlineData("What is the last thing the gate camera saw?", false)]
+    [InlineData("Explain what happened at the gate around noon", false)]
+    [InlineData("What did the chicken coop camera see this afternoon?", false)]
+    [InlineData("Was the gate left open today?", false)]
+    [InlineData("When did the red truck arrive?", false)]
+    [InlineData("what happened at the gate last night?", false)]
+    [InlineData("how do I turn on quiet hours?", true)]
+    [InlineData("what is the known vehicles feature?", true)]
+    [InlineData("How do I turn off alerts for the chicken coop?", true)]
+    [InlineData("What does the AI speed card show?", true)]
+    [InlineData("where is the setting for push notifications", true)]
+    public void ChatQuestions_GoToTheEventLogUnlessTheyAreAboutUsingTheApp(string question, bool howTo) =>
+        Assert.Equal(howTo, ChatAnswerService.LooksLikeHowToQuestion(question));
+
+    // Half of the Jetson's first day was "No person, vehicle, or animal detected." - left out of
+    // the log the model reads, and counted per camera instead.
+    [Fact]
+    public async Task ChatEventLog_LeavesOutMotionWithNothingInIt_ButCountsIt()
+    {
+        var now = DateTimeOffset.Now;
+        AlertEventRecord Event(string camera, string type, string summary, bool? notified, int minutesAgo) =>
+            new(Guid.NewGuid(), camera, now.AddMinutes(-minutesAgo), "completed", type, summary, notified, null, 0.9, null);
+        var eventStore = new FakeEventStore([
+            Event("Gate Camera", "none", "No person, vehicle, or animal detected.", false, 50),
+            Event("chicken coupe", "none", "No person, vehicle, or animal detected.", false, 40),
+            Event("chicken coupe", "none", "No person, vehicle, or animal detected.", false, 30),
+            Event("Gate Camera", "person_at_gate", "A person in a light blue jacket is standing at the open gate.", true, 20),
+        ]);
+        var chatClient = new FakeOllamaChatClient();
+        var service = new ChatAnswerService(eventStore, chatClient,
+            new StaticOptionsMonitor<TelegramChatOptions>(new TelegramChatOptions { Enabled = true }),
+            new FakeHostEnvironment(Path.GetTempPath()), NullLogger<ChatAnswerService>.Instance);
+
+        await service.AnswerAsync("Did anyone come to the gate today?", CancellationToken.None);
+
+        var prompt = chatClient.LastSystemPrompt!;
+        Assert.Contains("light blue jacket", prompt);
+        Assert.DoesNotContain("No person, vehicle, or animal detected", prompt);
+        Assert.Contains("Gate Camera 1 time", prompt);
+        Assert.Contains("chicken coupe 2 times", prompt);
+        Assert.Contains("afternoon 12:00-16:59", prompt);
+    }
+
     private sealed class FakeEventStore(IReadOnlyList<AlertEventRecord> events) : IEventStore
     {
         public bool GetEventsAsyncWasCalled { get; private set; }
