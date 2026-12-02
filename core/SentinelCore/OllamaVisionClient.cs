@@ -85,7 +85,7 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
             // prompt still spells out the same structure; the schema enforces shape, the prompt
             // explains meaning. Reuses the OpenAI builder because Ollama takes the same standard
             // JSON Schema dialect (additionalProperties:false included).
-            format = OpenAiVisionClient.BuildJsonSchema(profile, alert.ExtraFrames.Count > 0),
+            format = OpenAiVisionClient.BuildJsonSchema(profile, alert.ExtraFrames.Count > 0, absentAsVisibleFalse: true),
             // num_ctx (and num_gpu on a Jetson) must match OllamaChatClient and the provisioner's
             // warm-up, or Ollama reloads the model between them (see OllamaOptions.ContextLength
             // and OllamaPlacement).

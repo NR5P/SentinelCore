@@ -209,8 +209,25 @@ public sealed class OpenAiVisionClient : IVisionAnalysisClient
     // answer the prompt never asks for, and omitting it for a burst would silently drop the answer
     // it does ask for. Ollama reuses this builder to constrain generation, so there the mismatch
     // isn't merely wasteful - the field becomes unrepresentable.
-    public static JsonObject BuildJsonSchema(PromptProfile profile, bool multiFrame = false)
+    //
+    // absentAsVisibleFalse is for Ollama, where the schema is a grammar the model has to type out
+    // token by token: a person, vehicle, package or animal that isn't there may be answered as just
+    // {"visible": false}, and the parser fills in the same defaults (location "none" and so on) it
+    // always has. On the Jetson (2026-12-02) the full form cost ~290 output tokens per alert at
+    // ~17 tokens/s - 18 of a 23 s analysis spent spelling out an empty vehicle, package and animal.
+    // The cloud providers keep the strict form: they're fast, and OpenAI strict mode is fussy.
+    public static JsonObject BuildJsonSchema(PromptProfile profile, bool multiFrame = false, bool absentAsVisibleFalse = false)
     {
+        JsonNode Subject(params (string Name, JsonNode Type)[] properties)
+        {
+            if (!absentAsVisibleFalse) return Obj(properties);
+            var present = properties.Select(p => p.Name == "visible" ? (p.Name, (JsonNode)new JsonObject { ["const"] = true }) : p).ToArray();
+            return new JsonObject
+            {
+                ["anyOf"] = new JsonArray(Obj(("visible", new JsonObject { ["const"] = false })), Obj(present))
+            };
+        }
+
         var vehicleProps = new List<(string Name, JsonNode Type)>
         {
             ("visible", Bool()), ("location", Str()), ("orientation", Str()), ("activity", Str()),
@@ -227,12 +244,12 @@ public sealed class OpenAiVisionClient : IVisionAnalysisClient
             ("event_type", Str()),
             ("summary", Str()),
             ("gate", Obj(("state", Str()))),
-            ("person", Obj(
+            ("person", Subject(
                 ("visible", Bool()), ("location", Str()), ("activity", Str()),
                 ("outside_vehicle", Bool()), ("description", Str()))),
-            ("vehicle", Obj(vehicleProps.ToArray())),
-            ("package", Obj(("visible", Bool()), ("status", Str()), ("location", Str()))),
-            ("animal", Obj(("visible", Bool()), ("description", Str()))),
+            ("vehicle", Subject(vehicleProps.ToArray())),
+            ("package", Subject(("visible", Bool()), ("status", Str()), ("location", Str()))),
+            ("animal", Subject(("visible", Bool()), ("description", Str()))),
             ("confidence", Num()),
             ("notification_recommended", Bool()),
             ("notification_reason", Str())
