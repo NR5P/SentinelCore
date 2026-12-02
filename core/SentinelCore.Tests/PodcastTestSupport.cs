@@ -42,7 +42,9 @@ internal sealed class PodcastTestServer : IDisposable
             }
             catch (HttpListenerException) when (attempt < 10)
             {
-                _listener.Close();
+                // On macOS closing a listener whose Start failed throws the same "Address already
+                // in use" while it removes the prefix it never got - which escaped this retry.
+                try { _listener.Close(); } catch (HttpListenerException) { }
             }
         }
         _ = Task.Run(LoopAsync);
