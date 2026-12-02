@@ -89,6 +89,35 @@ public sealed class TriggerWatcherMemoryTests
         Assert.Equal("/x/_latest.jpg", args[^1]);
     }
 
+    // 2026-12-02 on the 8 GB Jetson: the gate watcher held 220 MB and 75-80% of a core decoding its 4K
+    // stream around the clock for a live frame that, with rewind on, only ever served as a fallback.
+    // Without it the full-resolution stream is only copied into the clip buffer, never decoded.
+    [Fact]
+    public void WithoutALiveFrame_TheMainStreamIsOnlyCopiedIntoTheBuffer()
+    {
+        var args = TriggerZoneMonitor.BuildFfmpegArguments(
+            "rtsp://cam/h264Preview_01_sub", "rtsp://cam/h264Preview_01_main", 1, null, "/x/seg_%Y.ts");
+
+        Assert.DoesNotContain("-update", args);
+        Assert.DoesNotContain("-pix_fmt", args);
+        Assert.DoesNotContain("/x/_latest.jpg", args);
+        // Detection from the low-res stream, then the buffer from the main stream, copied.
+        Assert.Equal(["0:v:0", "1:v:0", "1:a?"], MapTargets(args));
+        Assert.Equal("copy", args[args.IndexOf("-c") + 1]);
+        Assert.Equal("/x/seg_%Y.ts", args[^1]);
+    }
+
+    [Theory]
+    // low-res stream, clip buffer, rewind on, PTZ tracking: keep the live frame?
+    [InlineData(true, true, true, false, false)]   // the Jetson's gate and coop: frames come from the buffer
+    [InlineData(false, true, true, false, true)]   // no low-res stream: the main stream is decoded for detection anyway
+    [InlineData(true, false, true, false, true)]   // no buffer to take frames from
+    [InlineData(true, true, false, false, true)]   // rewind off: nothing fetches from the buffer
+    [InlineData(true, true, true, true, true)]     // PTZ tracking steers by the live frame
+    public void TheLiveFrame_IsKeptOnlyWhereSomethingNeedsIt(
+        bool lowRes, bool buffer, bool rewind, bool ptzTracking, bool keepsLive) =>
+        Assert.Equal(keepsLive, TriggerZoneMonitor.KeepsLiveSnapshot(lowRes, buffer, rewind, ptzTracking));
+
     private static List<string> MapTargets(List<string> args) =>
         args.Select((a, i) => (a, i)).Where(x => x.a == "-map").Select(x => args[x.i + 1]).ToList();
 }

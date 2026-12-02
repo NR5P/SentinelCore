@@ -56,6 +56,11 @@ public sealed class PtzTracker(
         public void MarkFinished() => _finished.TrySetResult();
     }
 
+    // Whether this camera's watcher must keep writing a live full-resolution frame, because tracking
+    // steers by it (FindTargetAsync). Everything else takes full-resolution frames on demand out of
+    // the clip buffer - see TriggerZoneMonitor.KeepsLiveSnapshot.
+    public bool NeedsLiveFrames(bool cameraPtzEnabled) => options.CurrentValue.Enabled && cameraPtzEnabled;
+
     // Starts following whatever is in front of this camera, if tracking is on and it isn't already.
     // Called when a trigger zone fires: something entered the zone, so there is something to follow.
     // Returns quietly when tracking is off, which is the default.

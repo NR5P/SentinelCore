@@ -194,7 +194,13 @@ public sealed class TriggerZoneMonitor(
             // over, restart it so the new session tries the substream again.
             var retrySubstream = !existing.UsedDerivedDetectionUrl && _noSubstream.DueForRetry(config.CameraId, now);
 
+            // Same for whether it keeps a live full-resolution frame: turning rewind or PTZ tracking
+            // on or off changes the argument list too.
+            var keepsLive = KeepsLiveSnapshot(
+                existing.UsedDerivedDetectionUrl, wantsBuffer, rewindOptions.Enabled, ptzTracking.NeedsLiveFrames(existing.CameraPtzEnabled));
+
             if (ConfigsEquivalent(existing.Config, config) && existing.WantsSegmentBuffer == wantsBuffer
+                && existing.LiveSnapshot == keepsLive
                 && !existing.Process.HasExited && !stalled && !retrySubstream)
             {
                 // Nothing to restart, but the rolling buffer still needs trimming or it would grow
@@ -447,14 +453,27 @@ public sealed class TriggerZoneMonitor(
         var wantsBuffer = WantsSegmentBuffer(config, rewindOptions);
         if (wantsBuffer) PruneBufferFor(config, rewindOptions);
 
+        var liveSnapshot = KeepsLiveSnapshot(
+            detectUrl is not null, wantsBuffer, rewindOptions.Enabled, ptzTracking.NeedsLiveFrames(camera.PtzEnabled));
+        if (!liveSnapshot)
+        {
+            // Nothing will refresh it from now on, and TryReadLatestSnapshotAsync trusts whatever
+            // is there - a frame left by the previous session would be handed out as "now".
+            try { File.Delete(LatestSnapshotPath(camera.Id)); }
+            catch (IOException) { }
+        }
+
         var args = BuildFfmpegArguments(
-            detectUrl, sourceUrl, snapshotFps, LatestSnapshotPath(camera.Id),
+            detectUrl, sourceUrl, snapshotFps, liveSnapshot ? LatestSnapshotPath(camera.Id) : null,
             wantsBuffer ? clips.SegmentPattern(camera.Id) : null);
 
         foreach (var arg in args) psi.ArgumentList.Add(arg);
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
-        logger.LogInformation("Started trigger zone detection for camera {CameraId} ({Name}), pid {Pid}", camera.Id, camera.Name, process.Id);
+        logger.LogInformation(
+            "Started trigger zone detection for camera {CameraId} ({Name}), pid {Pid}{Frames}",
+            camera.Id, camera.Name, process.Id,
+            liveSnapshot ? "" : " - full-resolution frames come from the clip buffer when motion fires");
 
         var cts = new CancellationTokenSource();
         var session = new DetectionSession(
@@ -462,7 +481,9 @@ public sealed class TriggerZoneMonitor(
             rewindOptions, wantsBuffer,
             detectUrl is not null)
         {
-            StallTimeout = StallTimeoutFor(camera)
+            StallTimeout = StallTimeoutFor(camera),
+            LiveSnapshot = liveSnapshot,
+            CameraPtzEnabled = camera.PtzEnabled
         };
         return StartedSession(session, camera, config);
     }
@@ -476,11 +497,34 @@ public sealed class TriggerZoneMonitor(
     // slower ARM cores (the Jetson Orin Nano, where every MB is shared with the GPU).
     public const int MainStreamDecoderThreads = 2;
 
+    // Whether a watcher keeps decoding the camera's full-resolution stream around the clock to keep
+    // a live _latest.jpg, or leaves that stream undecoded and takes full-resolution frames out of the
+    // clip buffer when motion fires.
+    //
+    // The live frame is what the watcher used to cost: decoding a 4K stream at full frame rate all
+    // day is ~160 MB and most of a core per camera, measured on the 8 GB Jetson (2026-12-02: 220 MB
+    // and 75-80% of a core for the gate camera's watcher, against 60 MB and 4% for its motion
+    // stream alone) - which is what limited the board to two or three more watched cameras. And
+    // with rewind on, every trigger image already comes out of the buffer anyway (TriggerRewind):
+    // the live frame was only ever the fallback for a fetch that failed.
+    //
+    // So the live frame is kept only where something really needs it:
+    //   - no low-resolution stream: the full-resolution stream is decoded for detection regardless,
+    //     so the frame is free;
+    //   - no clip buffer, or rewind off: nothing else could supply a full-resolution frame;
+    //   - PTZ tracking on for this camera: it steers by the live frame several times a second.
+    // Everywhere else a failed fetch falls back to one fresh frame from the camera
+    // (CameraStreamService.CaptureSnapshotAsync), the same as before a live frame existed.
+    public static bool KeepsLiveSnapshot(bool hasLowResStream, bool wantsBuffer, bool rewindEnabled, bool ptzTrackingNeedsFrames) =>
+        !(hasLowResStream && wantsBuffer && rewindEnabled) || ptzTrackingNeedsFrames;
+
     // The watcher's whole ffmpeg command after the executable. Input 0 feeds detection and input 1
     // the snapshot and clip buffer when a substream exists; with a single connection all three come
-    // from input 0. segmentPattern null = no clip buffer output.
+    // from input 0. segmentPattern null = no clip buffer output; latestSnapshotPath null = no live
+    // full-resolution frame (see KeepsLiveSnapshot), leaving that stream copied into the buffer and
+    // never decoded.
     public static List<string> BuildFfmpegArguments(
-        string? detectUrl, string sourceUrl, int snapshotFps, string latestSnapshotPath, string? segmentPattern)
+        string? detectUrl, string sourceUrl, int snapshotFps, string? latestSnapshotPath, string? segmentPattern)
     {
         var args = new List<string>();
 
@@ -520,23 +564,29 @@ public sealed class TriggerZoneMonitor(
             "-an",
             "-filter:v", BuildDetectionFilter(DetectionFps),
             "-f", "rawvideo",
-            "-",
-            "-map", $"{mainInput}:v:0",
-            "-vf", $"fps={snapshotFps}",
-            // Naming the JPEG's pixel format matters far more here than on a one-shot grab, and it
-            // is not about the picture. mjpeg refuses a frame that is not full-range outright, and
-            // when it does the encoder never opens - which fails THIS WHOLE PROCESS, taking
-            // detection and the clip-segment buffer down with the snapshot, on a camera that was
-            // working a frame earlier. The range comes from the SPS the camera emits, so a stream
-            // that starts signalling limited range after re-initialising its encoder (a day/night
-            // switch will do it) is enough. A yuvj format is full-range by definition, so the
-            // conversion always happens and there is nothing left to refuse. Verified against the
-            // real two-output command shape: forced to limited range without this flag, ffmpeg
-            // exits 234 and writes neither output; with it, both are written unchanged.
-            "-pix_fmt", "yuvj420p",
-            "-update", "1",
-            "-y", latestSnapshotPath
+            "-"
         ]);
+
+        if (latestSnapshotPath is not null)
+        {
+            args.AddRange([
+                "-map", $"{mainInput}:v:0",
+                "-vf", $"fps={snapshotFps}",
+                // Naming the JPEG's pixel format matters far more here than on a one-shot grab, and it
+                // is not about the picture. mjpeg refuses a frame that is not full-range outright, and
+                // when it does the encoder never opens - which fails THIS WHOLE PROCESS, taking
+                // detection and the clip-segment buffer down with the snapshot, on a camera that was
+                // working a frame earlier. The range comes from the SPS the camera emits, so a stream
+                // that starts signalling limited range after re-initialising its encoder (a day/night
+                // switch will do it) is enough. A yuvj format is full-range by definition, so the
+                // conversion always happens and there is nothing left to refuse. Verified against the
+                // real two-output command shape: forced to limited range without this flag, ffmpeg
+                // exits 234 and writes neither output; with it, both are written unchanged.
+                "-pix_fmt", "yuvj420p",
+                "-update", "1",
+                "-y", latestSnapshotPath
+            ]);
+        }
 
         if (segmentPattern is not null)
         {
@@ -1032,7 +1082,10 @@ public sealed class TriggerZoneMonitor(
                 var snapshot = (rewindAt is { } at
                         ? await rewind.TryExtractAtAsync(memberId, at, cancellationToken)
                         : null)
-                    ?? await TryReadLatestSnapshotAsync(memberId, cancellationToken);
+                    ?? await TryReadLatestSnapshotAsync(memberId, cancellationToken)
+                    // A member that keeps no live frame (see KeepsLiveSnapshot) has nothing above
+                    // when the buffer can't serve the instant; one fresh frame from the camera.
+                    ?? await streams.CaptureSnapshotAsync(memberCamera, cancellationToken);
                 if (snapshot is null) continue;
 
                 var memberDir = Path.Combine(_imagesRoot, memberId.ToString("N"));
@@ -1502,6 +1555,12 @@ public sealed class TriggerZoneMonitor(
         // Whether this session's detection input was guessed from the main stream URL rather than
         // being the URL itself - see TryDeriveDetectionUrl and the fallback in ReconcileCameraAsync.
         public bool UsedDerivedDetectionUrl { get; } = usedDerivedDetectionUrl;
+
+        // Whether this session's ffmpeg writes the live full-resolution _latest.jpg (see
+        // KeepsLiveSnapshot), and the camera's PTZ flag that decision was made with. Compared on
+        // every reconcile, like WantsSegmentBuffer, because both are baked into the argument list.
+        public bool LiveSnapshot { get; init; } = true;
+        public bool CameraPtzEnabled { get; init; }
 
         // How long this session may go frameless before it is treated as dead. Carried here rather
         // than looked up per pass because the reconcile pass tests it before it has loaded the
