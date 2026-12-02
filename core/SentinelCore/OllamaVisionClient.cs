@@ -16,16 +16,20 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
     private readonly IImageOptimizer _imageOptimizer;
     private readonly ILogger<OllamaVisionClient> _logger;
     private readonly OllamaModelProvisioner? _provisioner;
+    private readonly bool _onJetson;
 
     // provisioner is optional only so tests can build the client without the background service;
-    // without it, alerts always go to the configured model.
+    // without it, alerts always go to the configured model. onJetson defaults to detecting it
+    // (OllamaPlacement); tests pass it.
     public OllamaVisionClient(
         HttpClient httpClient,
         IOptionsMonitor<OllamaOptions> options,
         IImageOptimizer imageOptimizer,
         ILogger<OllamaVisionClient> logger,
-        OllamaModelProvisioner? provisioner = null)
+        OllamaModelProvisioner? provisioner = null,
+        bool? onJetson = null)
     {
+        _onJetson = onJetson ?? OllamaPlacement.RunningOnJetson;
         _httpClient = httpClient;
         _optionsMonitor = options;
         _imageOptimizer = imageOptimizer;
@@ -64,6 +68,7 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
             prompt.Length);
 
         var model = ModelForAlerts;
+        var pinned = OllamaPlacement.PinToGpu(_options, _onJetson);
         var request = new
         {
             model,
@@ -73,7 +78,7 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
             // 512 it used up the whole budget and returned an empty answer on most alerts (bench,
             // 2026-10-19). Models without a thinking mode accept false and ignore it.
             think = false,
-            keep_alive = _options.KeepAlive,
+            keep_alive = OllamaPlacement.KeepAlive(_options, pinned),
             // A full JSON schema, not the plain "json" mode: Ollama (0.5+) constrains generation
             // to the schema, so malformed JSON, missing fields, and invented property names -
             // previously a real retry cause on small local models - can't happen at all. The
@@ -81,16 +86,17 @@ public sealed class OllamaVisionClient : IVisionAnalysisClient
             // explains meaning. Reuses the OpenAI builder because Ollama takes the same standard
             // JSON Schema dialect (additionalProperties:false included).
             format = OpenAiVisionClient.BuildJsonSchema(profile, alert.ExtraFrames.Count > 0),
-            options = new
+            // num_ctx (and num_gpu on a Jetson) must match OllamaChatClient and the provisioner's
+            // warm-up, or Ollama reloads the model between them (see OllamaOptions.ContextLength
+            // and OllamaPlacement).
+            options = OllamaPlacement.WithPlacement(new Dictionary<string, object>
             {
-                temperature = _options.Temperature,
-                // Must match OllamaChatClient and the provisioner's warm-up, or Ollama reloads
-                // the model between them (see OllamaOptions.ContextLength).
-                num_ctx = _options.ContextLength,
-                num_predict = _options.MaximumOutputTokens,
-                top_k = _options.TopK,
-                top_p = _options.TopP
-            },
+                ["temperature"] = _options.Temperature,
+                ["num_ctx"] = _options.ContextLength,
+                ["num_predict"] = _options.MaximumOutputTokens,
+                ["top_k"] = _options.TopK,
+                ["top_p"] = _options.TopP
+            }, pinned),
             messages = new object[]
             {
                 new { role = "system", content = profile.SystemPrompt },

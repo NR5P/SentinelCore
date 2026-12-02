@@ -170,6 +170,13 @@ CPU-only PC. Installed and measured on JetPack 7.2 (Ubuntu 24.04), 2026-12-01:
   rewritten as a short step-by-step procedure (decide the gate state first, then where each
   person and vehicle is, then apply the notify rules) did clearly better in testing: every real
   arrival caught across 57 hand-labelled gate photos.
+- **The model stays on the GPU, loaded.** On a Jetson whose Ollama runs on the same board, the
+  server loads the model as soon as it starts, asks Ollama to put every layer on the GPU, and
+  keeps it loaded for good, whatever Settings → Ollama → Keep Alive says. Left to itself Ollama
+  places layers by the memory free at load time: the first real arrival on a Jetson found the
+  model unloaded after an idle hour, reloaded it while two people watched live, put 5 of its 33
+  layers on the CPU and took two minutes over a gate alert instead of twenty seconds. When memory
+  is tight Linux now moves idle memory to swap instead. Nothing changes on any other machine.
 - **Memory limits for Ollama** are written by the installers on any machine under 12 GB: one
   loaded model, one request at a time, flash attention and an 8-bit KV cache
   (`/etc/systemd/system/ollama.service.d/sentinelcore-low-memory.conf`). With the prompt cache

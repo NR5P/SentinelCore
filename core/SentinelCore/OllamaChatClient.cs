@@ -17,13 +17,16 @@ public sealed class OllamaChatClient : IOllamaChatClient
     private readonly IOptionsMonitor<TelegramChatOptions> _optionsMonitor;
     private readonly IOptionsMonitor<OllamaOptions> _ollamaOptions;
     private readonly ILogger<OllamaChatClient> _logger;
+    private readonly bool _onJetson;
 
     public OllamaChatClient(
         HttpClient httpClient,
         IOptionsMonitor<TelegramChatOptions> options,
         IOptionsMonitor<OllamaOptions> ollamaOptions,
-        ILogger<OllamaChatClient> logger)
+        ILogger<OllamaChatClient> logger,
+        bool? onJetson = null)
     {
+        _onJetson = onJetson ?? OllamaPlacement.RunningOnJetson;
         _httpClient = httpClient;
         _optionsMonitor = options;
         _ollamaOptions = ollamaOptions;
@@ -32,6 +35,8 @@ public sealed class OllamaChatClient : IOllamaChatClient
 
     public async Task<string> AskAsync(string systemPrompt, string userMessage, CancellationToken cancellationToken)
     {
+        var ollama = _ollamaOptions.CurrentValue;
+        var pinned = OllamaPlacement.PinToGpu(ollama, _onJetson);
         var request = new
         {
             model = _optionsMonitor.CurrentValue.Model,
@@ -46,10 +51,11 @@ public sealed class OllamaChatClient : IOllamaChatClient
             // log entirely. The size is the shared Ollama:ContextLength, never a value of its
             // own: a different num_ctx than the camera alerts use makes Ollama reload the model
             // on every switch (ChatAnswerService trims the event log to fit instead).
-            options = new { num_ctx = _ollamaOptions.CurrentValue.ContextLength },
+            // On a Jetson, num_gpu too: the same placement as the alerts (OllamaPlacement).
+            options = OllamaPlacement.WithPlacement(new Dictionary<string, object> { ["num_ctx"] = ollama.ContextLength }, pinned),
             // Without this a chat question resets the shared model's unload timer to Ollama's
             // 5-minute default, and the next camera alert pays to load it again.
-            keep_alive = _ollamaOptions.CurrentValue.KeepAlive,
+            keep_alive = OllamaPlacement.KeepAlive(ollama, pinned),
             messages = new object[]
             {
                 new { role = "system", content = systemPrompt },

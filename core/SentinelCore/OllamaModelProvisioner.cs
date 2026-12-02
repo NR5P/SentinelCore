@@ -44,6 +44,7 @@ public sealed class OllamaModelProvisioner : BackgroundService
     // This machine's total memory, for the "will it fit" check before a pull. Null when it can't be
     // read; the check is then skipped and the pull goes ahead as it always did.
     private readonly Func<long?> _hostMemoryBytes;
+    private readonly bool _onJetson;
     private string? _tooLargeLogged;
 
     // The download in progress, cancelled when the configured model changes to another one. A
@@ -60,8 +61,10 @@ public sealed class OllamaModelProvisioner : BackgroundService
         ILogger<OllamaModelProvisioner> logger,
         IOptionsMonitor<VisionRoutingOptions>? routing = null,
         IOptionsMonitor<CloudVisionOptions>? cloud = null,
-        Func<long?>? hostMemoryBytes = null)
+        Func<long?>? hostMemoryBytes = null,
+        bool? onJetson = null)
     {
+        _onJetson = onJetson ?? OllamaPlacement.RunningOnJetson;
         _httpClient = httpClient;
         _options = options;
         _routing = routing;
@@ -214,15 +217,17 @@ public sealed class OllamaModelProvisioner : BackgroundService
         try
         {
             // No prompt: Ollama loads the model and answers once it is in memory.
+            var options = _options.CurrentValue;
+            var pinned = OllamaPlacement.PinToGpu(options, _onJetson);
             using var response = await _httpClient.PostAsJsonAsync(
                 "api/generate",
                 new
                 {
                     model,
-                    keep_alive = _options.CurrentValue.KeepAlive,
-                    // Same num_ctx the alerts send, so the first alert finds this copy ready
-                    // instead of reloading it at a different context size.
-                    options = new { num_ctx = _options.CurrentValue.ContextLength }
+                    keep_alive = OllamaPlacement.KeepAlive(options, pinned),
+                    // Same num_ctx (and on a Jetson num_gpu) the alerts send, so the first alert
+                    // finds this copy ready instead of reloading it differently placed.
+                    options = OllamaPlacement.WithPlacement(new Dictionary<string, object> { ["num_ctx"] = options.ContextLength }, pinned)
                 },
                 ct);
             var body = await response.Content.ReadAsStringAsync(ct);
@@ -303,6 +308,11 @@ public sealed class OllamaModelProvisioner : BackgroundService
                 _activeModel = wanted;
                 _download = null;
             }
+            // On a Jetson the model is loaded now, while memory is free, rather than by the first
+            // alert, which may arrive while people are watching live and leave Ollama too little
+            // to put it all on the GPU (OllamaPlacement). Kept loaded from then on.
+            if (OllamaPlacement.PinToGpu(_options.CurrentValue, _onJetson))
+                _ = EnsureLoadedAsync(TimeSpan.Zero, ct);
             return;
         }
 

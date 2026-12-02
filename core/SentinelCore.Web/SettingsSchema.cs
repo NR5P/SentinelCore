@@ -380,7 +380,7 @@ public static class SettingsSchema
             [
                 Text("model", "Model", "Which local vision model analyses the snapshots, e.g. gemma4:e2b-it-qat. If it isn't downloaded yet it downloads by itself when you save, and alerts keep using the current model until it's ready. Not every model can see images; a text-only one saves fine here and then fails on every alert.",
                     optionsSource: OllamaVisionModels),
-                Text("keepAlive", "Keep Alive", "How long Ollama keeps the model loaded in memory between alerts, e.g. 5m. Longer means faster replies but more RAM held."),
+                Text("keepAlive", "Keep Alive", "How long Ollama keeps the model loaded in memory between alerts, e.g. 5m. Longer means faster replies but more RAM held. On an NVIDIA Jetson the model is always kept loaded, entirely on the GPU, whatever this says."),
                 Number("contextLength", "Context Length", "How much text the model can take in at once, shared by camera alerts and chat questions (both must match, or Ollama reloads the model between them). Bigger lets chat see more past events but holds more memory: keep 8192 on an 8 GB machine such as a Jetson Orin Nano; 16384 is fine with 16 GB or more.", 2048, 131072, 1024),
                 Number("temperature", "Temperature", "How much the model is allowed to improvise. Low values keep descriptions consistent and literal, which is what you want here.", 0, 2, 0.1),
                 Number("maximumOutputTokens", "Max Output Tokens", "Ceiling on the length of the model's reply. Too low and the analysis gets cut off mid-sentence.", 32, 4096),

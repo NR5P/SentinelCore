@@ -383,6 +383,90 @@ public sealed class OllamaModelProvisionerTests
         Assert.Equal(8192, sent.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
     }
 
+    // 2026-12-02, the first real arrival on the Jetson: the model had unloaded after an idle hour
+    // and reloaded while people watched live, Ollama saw too little free memory and put 5 of 33
+    // layers on the CPU, and the gate alert took two minutes. On a Jetson every request now asks
+    // for the whole model on the GPU, kept loaded (OllamaPlacement).
+    [Theory]
+    [InlineData(true, "http://127.0.0.1:11434", true)]
+    [InlineData(false, "http://127.0.0.1:11434", false)]   // a PC with a real GPU, or none: Ollama decides
+    [InlineData(true, "http://192.168.10.8:11434", false)] // a Jetson using another machine's Ollama
+    public async Task VisionRequest_PinsTheModelOnTheGpu_OnlyOnAJetsonWithItsOwnOllama(bool onJetson, string baseUrl, bool pinned)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ollama = new FakeOllama("qwen3.5:4b-q4_K_M");
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri(baseUrl + "/") };
+        var client = new OllamaVisionClient(
+            http,
+            new ChangingOptions(new OllamaOptions { Model = "qwen3.5:4b-q4_K_M", BaseUrl = baseUrl, KeepAlive = "1h" }),
+            new ImageOptimizer(new ChangingOptions<ImageProcessingOptions>(new ImageProcessingOptions()), NullLogger<ImageOptimizer>.Instance),
+            NullLogger<OllamaVisionClient>.Instance,
+            onJetson: onJetson);
+
+        using var image = new Image<Rgb24>(64, 48);
+        using var jpeg = new MemoryStream();
+        await image.SaveAsJpegAsync(jpeg, ct);
+        await client.AnalyzeAsync(new IncomingAlert(Guid.NewGuid(), "Gate Camera", null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
+            "gate", "image/jpeg", "a.jpg", jpeg.ToArray()), new PromptProfile { Questions = ["Anything?"] }, ct);
+
+        using var sent = JsonDocument.Parse(ollama.LastChatBody!);
+        var options = sent.RootElement.GetProperty("options");
+        Assert.Equal(pinned, options.TryGetProperty("num_gpu", out var gpu));
+        if (pinned) Assert.Equal(OllamaPlacement.AllLayers, gpu.GetInt32());
+        Assert.Equal(pinned ? OllamaPlacement.KeepLoaded : "1h", sent.RootElement.GetProperty("keep_alive").GetString());
+        // The rest of the options are unchanged either way.
+        Assert.Equal(8192, options.GetProperty("num_ctx").GetInt32());
+        Assert.True(options.TryGetProperty("temperature", out _));
+    }
+
+    // Chat and the warm-up must ask for the same placement as the alerts, or Ollama reloads the
+    // model every time one of them follows the other.
+    [Fact]
+    public async Task OnAJetson_ChatAndTheWarmUp_AskForTheSamePlacementAsAlerts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ollama = new FakeOllama("qwen3.5:4b-q4_K_M");
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://127.0.0.1:11434/") };
+        var options = new ChangingOptions(new OllamaOptions { Model = "qwen3.5:4b-q4_K_M", KeepAlive = "1h" });
+
+        var chat = new OllamaChatClient(http, new ChangingOptions<TelegramChatOptions>(new TelegramChatOptions { Model = "qwen3.5:4b-q4_K_M" }),
+            options, NullLogger<OllamaChatClient>.Instance, onJetson: true);
+        await chat.AskAsync("system", "question", ct);
+        using (var sent = JsonDocument.Parse(ollama.LastChatBody!))
+        {
+            Assert.Equal(OllamaPlacement.AllLayers, sent.RootElement.GetProperty("options").GetProperty("num_gpu").GetInt32());
+            Assert.Equal(OllamaPlacement.KeepLoaded, sent.RootElement.GetProperty("keep_alive").GetString());
+        }
+
+        // Started on a Jetson with the model already downloaded, the provisioner loads it straight
+        // away - while memory is free - instead of waiting for the first alert.
+        using var provisioner = new OllamaModelProvisioner(http, options, NullLogger<OllamaModelProvisioner>.Instance, onJetson: true);
+        await provisioner.StartAsync(ct);
+        await WaitFor(() => ollama.LastGenerateBody is not null, ct);
+        using (var warm = JsonDocument.Parse(ollama.LastGenerateBody!))
+        {
+            Assert.Equal(OllamaPlacement.AllLayers, warm.RootElement.GetProperty("options").GetProperty("num_gpu").GetInt32());
+            Assert.Equal(8192, warm.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+            Assert.Equal(OllamaPlacement.KeepLoaded, warm.RootElement.GetProperty("keep_alive").GetString());
+        }
+        await provisioner.StopAsync(ct);
+    }
+
+    [Fact]
+    public async Task OffAJetson_NothingIsLoadedAtStartup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ollama = new FakeOllama("qwen3.5:4b-q4_K_M");
+        using var http = new HttpClient(ollama) { BaseAddress = new Uri("http://127.0.0.1:11434/") };
+        using var provisioner = new OllamaModelProvisioner(http,
+            new ChangingOptions(new OllamaOptions { Model = "qwen3.5:4b-q4_K_M" }), NullLogger<OllamaModelProvisioner>.Instance, onJetson: false);
+        await provisioner.StartAsync(ct);
+        await WaitFor(() => provisioner.Status.Active == "qwen3.5:4b-q4_K_M", ct);
+        await Task.Delay(200, ct);
+        Assert.Null(ollama.LastGenerateBody);
+        await provisioner.StopAsync(ct);
+    }
+
     // Chat once asked for num_ctx 16384 while alerts sent none, so every chat question made Ollama
     // reload the model, and its missing keep_alive cut the next alert's model to a 5-minute lifetime.
     [Fact]
@@ -535,6 +619,7 @@ public sealed class OllamaModelProvisionerTests
         public string Progress { get; init; } = """{"status":"pulling abc","total":200,"completed":100}""" + "\n";
         public string? PulledModel { get; private set; }
         public string? LastChatBody { get; private set; }
+        public string? LastGenerateBody { get; private set; }
 
         public void FinishPull() => _finish.TrySetResult();
 
@@ -558,6 +643,15 @@ public sealed class OllamaModelProvisionerTests
 
                 var stream = new PullStream(this, model);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+            }
+
+            if (path.EndsWith("/api/ps"))
+                return Json("""{"models":[]}""");
+
+            if (path.EndsWith("/api/generate"))
+            {
+                LastGenerateBody = await request.Content!.ReadAsStringAsync(ct);
+                return Json("""{"done":true,"done_reason":"load"}""");
             }
 
             if (path.EndsWith("/api/chat"))
