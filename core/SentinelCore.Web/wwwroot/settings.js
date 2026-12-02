@@ -1763,6 +1763,7 @@ window.GateWatchSettings = (function () {
           [payload.organizerItemsRestored, "Organizer item"],
           [payload.attachmentsRestored, "attachment"],
           [payload.knownFacePhotosRestored, "face photo"],
+          [payload.pushKeysRestored, "push key"],
           [payload.organizerAutomationsRestored, "board automation"],
           [payload.alarmSensorsRestored, "alarm sensor"],
           [payload.familyDrivesRestored, "Files backup drive"],

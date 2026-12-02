@@ -8,8 +8,8 @@ namespace SentinelCore.Web;
 
 // The full-backup file: the same BackupDocument the JSON export produces, plus the files that
 // configuration only points at and a JSON document can't sensibly carry - organizer attachment
-// bytes, known-face reference photos, the licence file, and this machine's HTTPS certificate
-// authority and HomeKit pairing identity. It is what the nightly auto-export writes, and what the
+// bytes, known-face reference photos, the licence file, the direct Apple/Firebase push keys, and
+// this machine's HTTPS certificate authority and HomeKit pairing identity. It is what the nightly auto-export writes, and what the
 // dashboard's "download full backup" button produces.
 //
 // Layout, inside a plain zip:
@@ -299,6 +299,7 @@ public static class BackupFileKinds
     public const string License = "license";
     public const string CertificateAuthority = "certs";
     public const string HomeKit = "homekit";
+    public const string PushKey = "push";
 }
 
 public sealed class BackupBundleException(string message) : Exception(message);

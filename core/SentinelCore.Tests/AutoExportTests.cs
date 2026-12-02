@@ -359,6 +359,137 @@ public sealed class AutoExportTests : IDisposable
         Assert.Equal("Evening", Assert.Single(schedules.EnumerateArray()).GetProperty("name").GetString());
     }
 
+    // ---- push keys --------------------------------------------------------------------------
+
+    private const string FakeAppleKey = "-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----\n";
+    private const string FakeServiceAccount = """{"type":"service_account","project_id":"fake"}""";
+
+    // A source install with direct Apple and Firebase push switched on, pointing at key files in a
+    // folder of their own - like /home/media/sentinelcore-push-keys on the media box. Returns the
+    // bundle and that folder.
+    private async Task<(byte[] Bundle, string KeyDirectory)> BundleWithPushKeysAsync()
+    {
+        var keyDirectory = TempDirectory();
+        var applePath = Path.Combine(keyDirectory, "AuthKey_TEST.p8");
+        var firebasePath = Path.Combine(keyDirectory, "firebase.json");
+        await File.WriteAllTextAsync(applePath, FakeAppleKey, Ct);
+        await File.WriteAllTextAsync(firebasePath, FakeServiceAccount, Ct);
+
+        using var source = CreateWebFactory(TempDirectory());
+        using var client = source.CreateClient();
+        using (var save = await client.PutAsJsonAsync("/api/settings/push-notifications", new
+        {
+            Enabled = true,
+            OnlyWhenNotificationRecommended = true,
+            MinimumConfidence = 0.6,
+            DuplicateCooldownMinutes = 5,
+            Apple = new { Enabled = true, TeamId = "TEAM", KeyId = "TEST", BundleId = "com.sentinelcore.client", TvBundleId = "", PrivateKeyPath = applePath, UseSandbox = false },
+            Firebase = new { Enabled = true, ProjectId = "fake", ServiceAccountPath = firebasePath },
+            Relay = new { Enabled = true, Url = "https://relay.example", ApnsSandbox = false },
+        }, Ct))
+            Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+
+        using var bundle = await client.PostAsJsonAsync("/api/backup/bundle", new { }, Ct);
+        Assert.Equal(HttpStatusCode.OK, bundle.StatusCode);
+        return (await bundle.Content.ReadAsByteArrayAsync(Ct), keyDirectory);
+    }
+
+    private static async Task<JsonElement> RestoreAsync(HttpClient client, byte[] bundle)
+    {
+        using var restore = await client.PostAsync("/api/backup/import", new ByteArrayContent(bundle), Ct);
+        Assert.Equal(HttpStatusCode.OK, restore.StatusCode);
+        return await restore.Content.ReadFromJsonAsync<JsonElement>(Ct);
+    }
+
+    private static JsonElement PushSettings(string dataDirectory) =>
+        JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(dataDirectory, "appsettings.json")))
+            .GetProperty("PushNotifications");
+
+    private static IEnumerable<string> Notes(JsonElement restored) =>
+        restored.GetProperty("notes").EnumerateArray().Select(n => n.GetString()!);
+
+    // The move from the media box to the Jetson (2026-12-02): the old server's key folder doesn't
+    // exist on the new one, so the keys come out of the bundle into the new server's data folder,
+    // owner-only, and the settings are pointed there.
+    [Fact]
+    public async Task AFullBundle_CarriesThePushKeys_AndARestoreOntoANewMachinePointsAtThem()
+    {
+        var (bundle, keyDirectory) = await BundleWithPushKeysAsync();
+        using (var zip = new ZipArchive(new MemoryStream(bundle)))
+        {
+            using (var apple = new StreamReader(zip.GetEntry("files/push/apple.p8")!.Open()))
+                Assert.Equal(FakeAppleKey, await apple.ReadToEndAsync(Ct));
+            using (var firebase = new StreamReader(zip.GetEntry("files/push/firebase-service-account.json")!.Open()))
+                Assert.Equal(FakeServiceAccount, await firebase.ReadToEndAsync(Ct));
+        }
+
+        TempDirectories.Delete(keyDirectory);
+
+        var destinationDirectory = TempDirectory();
+        using var destination = CreateWebFactory(destinationDirectory);
+        var restored = await RestoreAsync(destination.CreateClient(), bundle);
+        Assert.Equal(2, restored.GetProperty("pushKeysRestored").GetInt32());
+        Assert.Contains(Notes(restored), n => n.Contains("push keys were restored"));
+        Assert.DoesNotContain(Notes(restored), n => n.Contains("on this machine"));
+
+        var keys = Path.Combine(destinationDirectory, "push-keys");
+        var push = PushSettings(destinationDirectory);
+        Assert.Equal(Path.Combine(keys, "apple.p8"), push.GetProperty("Apple").GetProperty("PrivateKeyPath").GetString());
+        Assert.Equal(Path.Combine(keys, "firebase-service-account.json"), push.GetProperty("Firebase").GetProperty("ServiceAccountPath").GetString());
+        Assert.Equal(FakeAppleKey, await File.ReadAllTextAsync(Path.Combine(keys, "apple.p8"), Ct));
+        Assert.Equal(FakeServiceAccount, await File.ReadAllTextAsync(Path.Combine(keys, "firebase-service-account.json"), Ct));
+
+        // Everything else in the section came across as it was.
+        Assert.Equal("TEST", push.GetProperty("Apple").GetProperty("KeyId").GetString());
+        Assert.Equal("https://relay.example", push.GetProperty("Relay").GetProperty("Url").GetString());
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(keys));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(keys, "apple.p8")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(keys, "firebase-service-account.json")));
+        }
+    }
+
+    // A re-import on a machine where the keys are where the settings say: nothing moves.
+    [Fact]
+    public async Task RestoringWhereThePushKeysAlreadyExist_LeavesThemAndThePathsAlone()
+    {
+        var (bundle, keyDirectory) = await BundleWithPushKeysAsync();
+
+        var destinationDirectory = TempDirectory();
+        using var destination = CreateWebFactory(destinationDirectory);
+        var restored = await RestoreAsync(destination.CreateClient(), bundle);
+        Assert.Equal(0, restored.GetProperty("pushKeysRestored").GetInt32());
+
+        var push = PushSettings(destinationDirectory);
+        Assert.Equal(Path.Combine(keyDirectory, "AuthKey_TEST.p8"), push.GetProperty("Apple").GetProperty("PrivateKeyPath").GetString());
+        Assert.Equal(Path.Combine(keyDirectory, "firebase.json"), push.GetProperty("Firebase").GetProperty("ServiceAccountPath").GetString());
+        Assert.False(Directory.Exists(Path.Combine(destinationDirectory, "push-keys")));
+        Assert.DoesNotContain(Notes(restored), n => n.Contains("push key"));
+    }
+
+    // A bundle made before the keys were carried still says which ones to copy by hand.
+    [Fact]
+    public async Task ABundleWithoutThePushKeys_NamesTheMissingOnes()
+    {
+        var (bundle, keyDirectory) = await BundleWithPushKeysAsync();
+        using var older = new MemoryStream();
+        older.Write(bundle);
+        using (var zip = new ZipArchive(older, ZipArchiveMode.Update, leaveOpen: true))
+            foreach (var entry in zip.Entries.Where(e => e.FullName.StartsWith("files/push/")).ToList())
+                entry.Delete();
+        TempDirectories.Delete(keyDirectory);
+
+        var destinationDirectory = TempDirectory();
+        using var destination = CreateWebFactory(destinationDirectory);
+        var restored = await RestoreAsync(destination.CreateClient(), older.ToArray());
+        Assert.Equal(0, restored.GetProperty("pushKeysRestored").GetInt32());
+        var note = Assert.Single(Notes(restored), n => n.Contains("aren't on this machine"));
+        Assert.Contains("AuthKey_TEST.p8", note);
+        Assert.Contains("firebase.json", note);
+    }
+
     [Fact]
     public async Task ExportNow_WritesAnEncryptedFileThatRestoresOnlyWithItsPassphrase()
     {

@@ -228,6 +228,18 @@ public sealed class BackupService(
         var licensePath = await LicenseEndpoints.ResolveLicensePathAsync(settings, configuration, environment, ct);
         if (File.Exists(licensePath)) files.Add(FromDisk($"{BackupFileKinds.License}/license.lic", licensePath));
 
+        // Direct Apple/Firebase push keys. The settings only name these files, so without them a
+        // restored server has paths to nothing and phone notifications quietly stop - the gap
+        // the move from the media box to the Jetson (2026-12-02) fell into. Only for a provider
+        // that is switched on: a key nothing uses is a secret with no reason to travel.
+        var push = await settings.GetSectionAsync<PushNotificationsSettingsDto>("PushNotifications", ct);
+        if (push?.Apple is { Enabled: true } apple && !string.IsNullOrWhiteSpace(apple.PrivateKeyPath)
+            && MainAppPath(apple.PrivateKeyPath) is var appleKey && File.Exists(appleKey))
+            files.Add(FromDisk($"{BackupFileKinds.PushKey}/{ApplePushKeyFile}", appleKey));
+        if (push?.Firebase is { Enabled: true } firebase && !string.IsNullOrWhiteSpace(firebase.ServiceAccountPath)
+            && MainAppPath(firebase.ServiceAccountPath) is var firebaseKey && File.Exists(firebaseKey))
+            files.Add(FromDisk($"{BackupFileKinds.PushKey}/{FirebasePushKeyFile}", firebaseKey));
+
         // The certificate authority every device was told to trust. Without it a rebuilt server
         // has a new one and every phone, tablet and browser has to be taken through trusting it
         // again. Only an authority this server made itself (the key sits beside it) - a real
@@ -273,6 +285,18 @@ public sealed class BackupService(
         return (Path.GetFullPath(certPath), keyPath, directory);
     }
 
+    // The names the push keys travel under, and are restored as. Fixed rather than the original
+    // file names: the Apple key's id is a setting of its own, and fixed names can't collide.
+    private const string ApplePushKeyFile = "apple.p8";
+    private const string FirebasePushKeyFile = "firebase-service-account.json";
+
+    // A path in the main app's settings, resolved the way the main app resolves it (PushSenders.
+    // ResolveSecretPath): relative to the main app's own folder.
+    private string MainAppPath(string configured) =>
+        Path.IsPathRooted(configured)
+            ? configured
+            : Path.Combine(Path.GetDirectoryName(MainAppSettingsPath.Resolve(configuration, environment))!, configured);
+
     private string HomeKitPersistDirectory() =>
         configuration["HomeKitPersistDirectory"] is { Length: > 0 } configured
             ? configured
@@ -294,8 +318,9 @@ public sealed class BackupService(
     // `restoreMachineIdentity` says whether this machine's HTTPS certificate authority and HomeKit
     // pairing may be replaced with the backup's - right when rebuilding a lost server, wrong when
     // rolling back data on one that is running fine.
-    // Direct Apple/Firebase push reads its keys from files the settings only name, and those files
-    // aren't in the backup - restoring the media box onto the Jetson (2026-12-02) brought the paths
+    // Direct Apple/Firebase push reads its keys from files the settings only name. A full backup
+    // carries them (files/push/) since 2026-12-02, but a bundle from before that, or a settings-
+    // only .json, doesn't - restoring the media box onto the Jetson brought the paths
     // /home/media/sentinelcore-push-keys/... onto a machine that has no such folder, and nothing
     // said so. Public so it can be tested without a restore.
     public static List<string> MissingPushKeyNotes(PushNotificationsSettingsDto? push, Func<string, bool> fileExists)
@@ -309,7 +334,7 @@ public sealed class BackupService(
             missing.Add($"the Firebase service account {push.Firebase.ServiceAccountPath}");
         if (missing.Count > 0)
             notes.Add($"Phone notifications are set up to use {string.Join(" and ", missing)}, which " +
-                      $"{(missing.Count == 1 ? "isn't" : "aren't")} on this machine - key files aren't part of a backup. Copy " +
+                      $"{(missing.Count == 1 ? "isn't" : "aren't")} on this machine or in this backup. Copy " +
                       $"{(missing.Count == 1 ? "it" : "them")} over from the old server and update the path" +
                       $"{(missing.Count == 1 ? "" : "s")} in Settings -> Push Notifications, or turn direct Apple/Firebase " +
                       "push off there to send through the push relay instead.");
@@ -333,10 +358,7 @@ public sealed class BackupService(
         var notes = new List<string>();
 
         if (document.Settings is not null)
-        {
             await SettingsEndpoints.ApplySnapshotAsync(document.Settings, settings, ct);
-            notes.AddRange(MissingPushKeyNotes(document.Settings.PushNotifications, File.Exists));
-        }
 
         var camerasRestored = 0;
         foreach (var camera in document.Cameras ?? [])
@@ -546,6 +568,12 @@ public sealed class BackupService(
             ? null
             : await RestoreFilesAsync(archive, restoreMachineIdentity, notes, ct);
 
+        // After the files, which may just have put the keys back and pointed the settings at them.
+        if (document.Settings is not null)
+            notes.AddRange(MissingPushKeyNotes(
+                await settings.GetSectionAsync<PushNotificationsSettingsDto>("PushNotifications", ct),
+                path => File.Exists(MainAppPath(path))));
+
         foreach (var note in notes) logger.LogInformation("Backup restore: {Note}", note);
 
         return new RestoreResult(null, new
@@ -577,11 +605,12 @@ public sealed class BackupService(
             licenseRestored = files?.License ?? false,
             certificateAuthorityRestored = files?.CertificateAuthority ?? false,
             homeKitRestored = files?.HomeKit ?? false,
+            pushKeysRestored = files?.PushKeys ?? 0,
             notes
         });
     }
 
-    private sealed record FileCounts(int Attachments, int FacePhotos, bool License, bool CertificateAuthority, bool HomeKit);
+    private sealed record FileCounts(int Attachments, int FacePhotos, bool License, bool CertificateAuthority, bool HomeKit, int PushKeys);
 
     // Files only ever fill gaps, apart from the two machine-identity sets, which replace what is
     // here when - and only when - the caller asked for it.
@@ -592,6 +621,7 @@ public sealed class BackupService(
         var license = false;
         var homeKitFiles = new List<(string Relative, ZipArchiveEntry Entry)>();
         ZipArchiveEntry? caCert = null, caKey = null;
+        ZipArchiveEntry? appleKey = null, firebaseKey = null;
 
         var dataRoot = Path.GetFullPath(KnownFaceEndpoints.ResolveDataRoot(bridgeOptions.Value, environment));
 
@@ -632,8 +662,18 @@ public sealed class BackupService(
                 case BackupFileKinds.HomeKit:
                     homeKitFiles.Add((relative, entry));
                     break;
+
+                case BackupFileKinds.PushKey when relative == ApplePushKeyFile:
+                    appleKey = entry;
+                    break;
+
+                case BackupFileKinds.PushKey when relative == FirebasePushKeyFile:
+                    firebaseKey = entry;
+                    break;
             }
         }
+
+        var pushKeys = await RestorePushKeysAsync(appleKey, firebaseKey, dataRoot, notes, ct);
 
         var certificateAuthority = false;
         var homeKit = false;
@@ -650,7 +690,66 @@ public sealed class BackupService(
                 "Restore again with 'this is a replacement server' ticked to bring them back.");
         }
 
-        return new FileCounts(attachments, facePhotos, license, certificateAuthority, homeKit);
+        return new FileCounts(attachments, facePhotos, license, certificateAuthority, homeKit, pushKeys);
+    }
+
+    // Runs after the settings have been applied, so the paths it checks are the backup's. Only
+    // where the file a path names isn't on this machine: a re-import onto the server the backup
+    // came from finds its keys where they always were and leaves them, and the settings, alone.
+    // Otherwise the key goes into a folder only this service's user can open, and the setting is
+    // pointed at it - the old server's path (/home/media/...) usually doesn't exist here at all.
+    private async Task<int> RestorePushKeysAsync(
+        ZipArchiveEntry? appleKey, ZipArchiveEntry? firebaseKey, string dataRoot, List<string> notes, CancellationToken ct)
+    {
+        if (appleKey is null && firebaseKey is null) return 0;
+
+        var push = await settings.GetSectionAsync<PushNotificationsSettingsDto>("PushNotifications", ct) ?? new();
+        var directory = Path.Combine(dataRoot, "push-keys");
+        var restored = new List<string>();
+
+        if (appleKey is not null && !File.Exists(MainAppPath(push.Apple.PrivateKeyPath)))
+        {
+            push.Apple.PrivateKeyPath = await WritePrivateFileAsync(appleKey, directory, ApplePushKeyFile, ct);
+            restored.Add("Apple");
+        }
+        if (firebaseKey is not null && !File.Exists(MainAppPath(push.Firebase.ServiceAccountPath)))
+        {
+            push.Firebase.ServiceAccountPath = await WritePrivateFileAsync(firebaseKey, directory, FirebasePushKeyFile, ct);
+            restored.Add("Firebase");
+        }
+        if (restored.Count == 0) return 0;
+
+        // Apple and Firebase as whole blocks - MergeSectionAsync replaces each key it is given, and
+        // the DTOs carry every field the file has - so the relay settings beside them are untouched.
+        await settings.MergeSectionAsync("PushNotifications", new { push.Apple, push.Firebase }, ct);
+        notes.Add($"The {string.Join(" and ", restored)} push key{(restored.Count == 1 ? " was" : "s were")} restored to {directory}, " +
+                  "and Settings -> Push Notifications now points at " + (restored.Count == 1 ? "it." : "them."));
+        return restored.Count;
+    }
+
+    // Owner-only: the folder 700, the file 600 from the moment it exists.
+    private static async Task<string> WritePrivateFileAsync(ZipArchiveEntry entry, string directory, string name, CancellationToken ct)
+    {
+        var path = Path.Combine(directory, name);
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory);
+            await WriteEntryAsync(entry, path, ct);
+            return path;
+        }
+
+        Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using (var input = entry.Open())
+        await using (var output = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        }))
+            await input.CopyToAsync(output, ct);
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return path;
     }
 
     // Only onto an install with no working licence: one that has its own may have a newer one.

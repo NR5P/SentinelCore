@@ -2042,9 +2042,10 @@ The full list below covers both modes:
   enter a passphrase) with every setting; cameras, camera groups, trigger zones, recording
   schedules and gate checks; user accounts and each person's live grid arrangement; Device Hub
   devices, automation rules and schedules; every Organizer note, event, reminder and board with
-  its attached files; known faces with their photos; the licence; and this server's HTTPS
+  its attached files; known faces with their photos; the licence; the Apple and Firebase push
+  key files when direct push is on; and this server's HTTPS
   certificate authority and HomeKit pairing. **export settings only (.json)** is the older,
-  smaller file without the attachments, photos and certificates — the same one the phone, Mac and
+  smaller file without the attachments, photos, push keys and certificates — the same one the phone, Mac and
   Windows apps save. It contains your secrets *and* every account's stored password, so anyone
   holding the file can sign in to a restored copy as any of your users — keep it somewhere you'd
   keep a password, or give it a passphrase. Restoring accepts any of the three file types and
@@ -2054,12 +2055,14 @@ The full list below covers both modes:
   lock you out mid-restore. Tick **This is a replacement server** only when restoring onto a new
   machine that replaces an old or lost one — that also brings back the certificate authority (so
   your devices trust the new machine) and the HomeKit pairing; turn the old server off, then
-  restart the dashboard and HomeKit service. On a brand-new install the setup wizard's first page
-  has **restore a backup instead**, which goes straight here. The restore lists anything that
-  belongs to the old machine rather than the backup: an AI model too big for this one, push
-  notification key files, library folders. DEPLOYMENT.md, *Restoring onto a replacement
-  machine*, has the whole move step by step. **Not included:** event history, captured images
-  and recorded video.
+  restart the dashboard and HomeKit service. Push key files come back on any machine that doesn't
+  already have them, into a private `push-keys` folder in the server's data folder, and the push
+  settings are pointed there, so phone notifications keep working. On a brand-new install the
+  setup wizard's first page has **restore a backup instead**, which goes straight here. The
+  restore lists anything that belongs to the old machine rather than the backup: an AI model too
+  big for this one, push key files an older backup didn't carry, library folders. DEPLOYMENT.md,
+  *Restoring onto a replacement machine*, has the whole move step by step. **Not included:** event
+  history, captured images and recorded video.
   Backups from older versions still restore; they simply bring the sections they have.
 - **Nightly Auto Export** — does the above for you every night: writes the full backup to a
   folder (this machine, a mounted network share, or a Windows `\\server\share`) or over SFTP to

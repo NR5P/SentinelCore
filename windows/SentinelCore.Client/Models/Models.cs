@@ -722,6 +722,7 @@ public sealed class BackupRestoreResult
     public int? OrganizerItemsRestored { get; init; }
     public int? AttachmentsRestored { get; init; }
     public int? KnownFacePhotosRestored { get; init; }
+    public int? PushKeysRestored { get; init; }
     public int? OrganizerAutomationsRestored { get; init; }
     public int? AlarmSensorsRestored { get; init; }
     public int? FamilyDrivesRestored { get; init; }
@@ -761,6 +762,7 @@ public sealed class BackupRestoreResult
                 (OrganizerItemsRestored, "Organizer item"),
                 (AttachmentsRestored, "attachment"),
                 (KnownFacePhotosRestored, "face photo"),
+                (PushKeysRestored, "push key"),
                 (OrganizerAutomationsRestored, "board automation"),
                 (AlarmSensorsRestored, "alarm sensor"),
                 (FamilyDrivesRestored, "Files backup drive"),

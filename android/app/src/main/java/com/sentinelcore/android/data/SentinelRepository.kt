@@ -746,6 +746,7 @@ class SentinelRepository(
             "organizerItemsRestored" to "Organizer item",
             "attachmentsRestored" to "attachment",
             "knownFacePhotosRestored" to "face photo",
+            "pushKeysRestored" to "push key",
             "organizerAutomationsRestored" to "board automation",
             "alarmSensorsRestored" to "alarm sensor",
             "familyDrivesRestored" to "Files backup drive",
