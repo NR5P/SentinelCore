@@ -58,6 +58,15 @@
 
   let lastInput = performance.now();
   let waking = null;   // pointerId of the wake press, until its click arrives
+  const wakeListeners = [];
+
+  // For pages that poll for pictures nobody can see while the screen is dark (kiosk-home.js's
+  // camera tiles). A best guess, like the wake tap itself: something else can light the screen
+  // without a touch, so callers slow down while dark rather than stopping.
+  window.SentinelKioskWake = {
+    isDark: () => isOn() && seconds > 0 && !keptAwake() && performance.now() - lastInput > seconds * 1000,
+    onWake: (fn) => wakeListeners.push(fn),
+  };
 
   function touched() { lastInput = performance.now(); }
 
@@ -74,6 +83,9 @@
     if (!isOn() || seconds <= 0 || idle < seconds * 1000 + MARGIN_MS || keptAwake()) return;
     waking = e.pointerId;
     swallow(e);
+    for (const fn of wakeListeners) {
+      try { fn(); } catch (err) { /* one listener can't stop the others */ }
+    }
   }, true);
 
   for (const type of ["mousedown", "mouseup", "touchstart", "touchend", "contextmenu", "dblclick"]) {

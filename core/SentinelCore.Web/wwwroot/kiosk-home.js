@@ -9,7 +9,12 @@ window.SentinelKioskHome = (function () {
   const WEATHER_MS = 10 * 60 * 1000;
   const ALARM_MS = 15000;
   const DEVICES_MS = 10000;
-  const THUMBS_MS = 5000;
+  // The server keeps a tile for 15s (ColdThumbnailCache), so asking more often only re-sends the
+  // same picture. While the screen is dark nobody sees them - once a minute keeps them roughly
+  // current for something that lights the screen without a touch, and a wake tap catches up at once.
+  const THUMBS_MS = 15000;
+  const DARK_THUMBS_MS = 60000;
+  let lastThumbs = 0;
   const CLOCK_MS = 5000;
 
   let visible = false;
@@ -204,7 +209,7 @@ window.SentinelKioskHome = (function () {
   function renderCameras() {
     const el = $("kh-cams");
     if (!el) return;
-    const stamp = Math.floor(Date.now() / THUMBS_MS);
+    const stamp = Math.floor(Date.now() / 1000);
     el.classList.toggle("hidden", !cameras.length);
     el.previousElementSibling.classList.toggle("hidden", !cameras.length);
     el.innerHTML = cameras.map((c) => `
@@ -214,8 +219,11 @@ window.SentinelKioskHome = (function () {
       </button>`).join("");
   }
 
-  function refreshThumbnails() {
-    const stamp = Math.floor(Date.now() / THUMBS_MS);
+  function refreshThumbnails(force) {
+    const now = Date.now();
+    if (!force && window.SentinelKioskWake?.isDark() && now - lastThumbs < DARK_THUMBS_MS) return;
+    lastThumbs = now;
+    const stamp = Math.floor(now / 1000);
     for (const img of document.querySelectorAll("#kh-cams img")) {
       // A camera with no warm stream costs the box a fresh ffmpeg grab per request, which can
       // take longer than the refresh interval - don't stack a second one on an unfinished one.
@@ -302,8 +310,15 @@ window.SentinelKioskHome = (function () {
     timers.push(setInterval(fn, ms));
   }
 
+  let wakeHooked = false;
+
   function show() {
     if (!built) build();
+    // Here rather than at load: kiosk-wake.js is loaded after this file.
+    if (!wakeHooked && window.SentinelKioskWake) {
+      window.SentinelKioskWake.onWake(() => { if (visible) refreshThumbnails(true); });
+      wakeHooked = true;
+    }
     visible = true;
     renderClock();
     loadWeather();
@@ -324,7 +339,7 @@ window.SentinelKioskHome = (function () {
     every(WEATHER_MS, loadWeather);
     every(ALARM_MS, loadAlarm);
     every(DEVICES_MS, refreshDeviceState);
-    every(THUMBS_MS, refreshThumbnails);
+    every(THUMBS_MS, () => refreshThumbnails(false));
   }
 
   function hide() {

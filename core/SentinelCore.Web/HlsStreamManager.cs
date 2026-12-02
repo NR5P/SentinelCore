@@ -128,6 +128,7 @@ public sealed class HlsStreamManager : IDisposable
     private readonly string _workingRoot;
     private readonly ILogger<HlsStreamManager> _logger;
     private readonly Timer _cleanupTimer;
+    private readonly ColdThumbnailCache _coldThumbnails;
 
     public HlsStreamManager(
         IConfiguration configuration, IHostEnvironment environment, CameraSource cameraSource,
@@ -142,6 +143,8 @@ public sealed class HlsStreamManager : IDisposable
         Directory.CreateDirectory(_workingRoot);
         _logger = logger;
         _cleanupTimer = new Timer(_ => CleanupIdleSessions(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+        _coldThumbnails = new ColdThumbnailCache(
+            (camera, ct) => CaptureSnapshotAsync(camera, ct, StreamQuality.Sub, ColdThumbnailCache.Width), TimeProvider.System);
     }
 
     public Task<string> EnsureStreamStartedAsync(Camera camera, CancellationToken cancellationToken) =>
@@ -507,6 +510,14 @@ public sealed class HlsStreamManager : IDisposable
     // Any warm session's poster frame will do - both renditions show the same scene, and a tile
     // covered by an 896x672 still while its video starts is no worse off than one covered by a
     // 2560x1920 one. Main first only because it is the likelier one to exist.
+    // A tile for a camera nobody is watching live. Each one used to be a fresh full-resolution grab,
+    // and the wall kiosk asks for every camera's tile every few seconds, around the clock: on the
+    // Jetson (2026-12-02) that was 48 ffmpeg launches a minute, each decoding a 2560x1920 frame -
+    // about one whole CPU core for pictures the size of a thumbnail. Now it's the low-res companion
+    // stream scaled to tile size, kept for a few seconds and shared by everyone who asks meanwhile.
+    public Task<byte[]?> GetColdThumbnailAsync(Camera camera, CancellationToken cancellationToken) =>
+        _coldThumbnails.GetAsync(camera, cancellationToken);
+
     public string? GetThumbnailPath(Guid cameraId)
     {
         foreach (var quality in new[] { StreamQuality.Main, StreamQuality.Sub })
@@ -838,7 +849,10 @@ public sealed class HlsStreamManager : IDisposable
 
     // Single-frame grab, independent of any running HLS session - used both for the trigger-zone
     // editor's reference image and for saving a full-res snapshot when a trigger zone fires.
-    public async Task<byte[]?> CaptureSnapshotAsync(Camera camera, CancellationToken cancellationToken)
+    // quality/width are for tiles: the low-res companion stream, scaled down - see
+    // GetColdThumbnailAsync.
+    public async Task<byte[]?> CaptureSnapshotAsync(
+        Camera camera, CancellationToken cancellationToken, StreamQuality quality = StreamQuality.Main, int? width = null)
     {
         // A browser-published camera is asked through the sidecar rather than with ffmpeg. Pointing
         // ffmpeg at one works, but takes ~30s: it has to wait for the publisher's next keyframe,
@@ -848,7 +862,7 @@ public sealed class HlsStreamManager : IDisposable
             return await _go2rtc.CaptureFrameAsync(camera.Id, cancellationToken);
 
         var tempPath = Path.Combine(Path.GetTempPath(), $"snapshot-{Guid.NewGuid():N}.jpg");
-        var sourceUrl = _cameraSource.ResolveUrl(camera);
+        var sourceUrl = _cameraSource.ResolveUrl(camera, quality);
 
         var psi = new ProcessStartInfo
         {
@@ -865,7 +879,9 @@ public sealed class HlsStreamManager : IDisposable
         // frame that is not full-range and exits without an image. This is the fallback a trigger
         // falls back TO when the rewind can't produce a frame, so a failure here is a trigger with
         // no picture at all.
-        snapshotArgs.AddRange(["-i", sourceUrl, "-frames:v", "1", "-pix_fmt", "yuvj420p", "-y", tempPath]);
+        snapshotArgs.AddRange(["-i", sourceUrl, "-frames:v", "1"]);
+        if (width is > 0) snapshotArgs.AddRange(["-vf", $"scale={width}:-2"]);
+        snapshotArgs.AddRange(["-pix_fmt", "yuvj420p", "-y", tempPath]);
         foreach (var arg in snapshotArgs)
             psi.ArgumentList.Add(arg);
 

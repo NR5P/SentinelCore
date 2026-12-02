@@ -425,7 +425,7 @@ public static class CameraEndpoints
             var camera = await store.GetAsync(id, ct);
             if (camera is null) return Results.NotFound();
 
-            var bytes = await streams.CaptureSnapshotAsync(camera, ct);
+            var bytes = await streams.GetColdThumbnailAsync(camera, ct);
             return bytes is null
                 ? Results.Problem("Could not grab a frame from this camera.", statusCode: 502)
                 : Results.File(bytes, "image/jpeg");
