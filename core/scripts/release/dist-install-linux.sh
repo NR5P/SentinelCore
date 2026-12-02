@@ -93,7 +93,7 @@ install_go2rtc() {
   tmp=$(mktemp)
   if curl -fsSL -o "$tmp" "https://github.com/AlexxIT/go2rtc/releases/download/$GO2RTC_VERSION/$asset" \
     && echo "$sha  $tmp" | sha256sum -c --quiet -; then
-    install -o root -g root -m 0755 "$tmp" /usr/local/bin/go2rtc
+    install -D -o root -g root -m 0755 "$tmp" /usr/local/bin/go2rtc
   else
     echo "WARNING: go2rtc download or checksum failed - live view stays on HLS until it's installed." >&2
   fi
@@ -153,6 +153,58 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# An ffmpeg that can't read cameras. NVIDIA's Jetson package repository ships its own ffmpeg and
+# pins itself above Ubuntu's, so a plain `apt-get install ffmpeg` on a Jetson gets it - and it is
+# built with --disable-network and without the segment muxer: it can't open an RTSP stream, and
+# every trigger zone died on "Option not found" (the first Jetson install, 2026-12-02). Judged by
+# what the binary can do rather than where it came from, so any other cut-down build is caught too.
+# ---------------------------------------------------------------------------
+ffmpeg_reads_cameras() {
+  ffmpeg -hide_banner -protocols 2>/dev/null | grep -qE '^[[:space:]]*rtsp$' &&
+    ffmpeg -hide_banner -muxers 2>/dev/null | grep -qE '^[[:space:]]*E[[:space:]]+segment[[:space:]]'
+}
+
+if command -v ffmpeg >/dev/null 2>&1 && ! ffmpeg_reads_cameras; then
+  echo "The installed ffmpeg ($(command -v ffmpeg)) can't open network camera streams - it was built"
+  echo "without RTSP support (NVIDIA's Jetson ffmpeg is). Live view still works through go2rtc, but"
+  echo "trigger zones and clip recording need a full build."
+  if command -v apt-get >/dev/null 2>&1 && apt-cache madison ffmpeg 2>/dev/null | grep -qE 'ubuntu|debian'; then
+    if [[ "${ASSUME_YES:-0}" == "1" ]]; then
+      reply=y
+    elif [[ ! -t 0 ]]; then
+      reply=n
+      echo "Not running interactively - re-run with ASSUME_YES=1 to switch ffmpeg automatically." >&2
+    else
+      read -r -p "Switch to your distribution's full ffmpeg (and keep it on updates)? [y/N] " reply
+    fi
+    if [[ "$reply" =~ ^[Yy]$ ]]; then
+      echo "==> Installing the distribution's ffmpeg"
+      # Above every other source (1001 also allows going down from NVIDIA's higher version number),
+      # for ffmpeg only - NVIDIA's other packages stay exactly as they were.
+      cat > /etc/apt/preferences.d/sentinelcore-ffmpeg <<'PIN'
+# Written by Sentinel Core's installer. Sentinel Core needs an ffmpeg that can open RTSP camera
+# streams; NVIDIA's Jetson ffmpeg is built without network support. Delete this file to undo.
+Package: ffmpeg
+Pin: release o=Ubuntu
+Pin-Priority: 1001
+
+Package: ffmpeg
+Pin: release o=Debian
+Pin-Priority: 1001
+PIN
+      apt-get update && apt-get install -y --allow-downgrades ffmpeg
+      hash -r
+    fi
+  fi
+  if ffmpeg_reads_cameras; then
+    echo "    ffmpeg can read camera streams now"
+  else
+    echo "WARNING: ffmpeg still can't open RTSP camera streams - trigger zones and clip recording won't" >&2
+    echo "         work until a full ffmpeg build is installed." >&2
+  fi
+fi
+
 if ! command -v ffmpeg >/dev/null 2>&1; then
   echo "WARNING: ffmpeg is not installed. Live view, trigger zones and clip recording won't work." >&2
 fi
@@ -186,7 +238,9 @@ else
         ollama_changed=1
       fi
     }
-    install -o root -g root -m 0755 /dev/stdin /usr/local/libexec/sentinelcore-ollama-heal-partials <<'HEAL'
+    # -D: /usr/local/libexec doesn't exist on every distro (JetPack 7's Ubuntu 24.04 has none) and
+    # without it this line aborted the whole install, after the dependencies but before any service.
+    install -D -o root -g root -m 0755 /dev/stdin /usr/local/libexec/sentinelcore-ollama-heal-partials <<'HEAL'
 #!/bin/sh
 # Run by Ollama's unit before it starts (nothing is downloading then). A chunk record Ollama was
 # killed while writing is left empty and makes every pull of that file fail with "EOF"; drop that
@@ -258,6 +312,9 @@ seed_settings() {
     exit 1
   fi
   cp "$dir/appsettings.defaults.json" "$dir/appsettings.json"
+  # The dashboard writes every camera password, bot token and API key into this file - readable
+  # by the service user only, not by every account on the machine.
+  chmod 600 "$dir/appsettings.json"
   echo "    $name/appsettings.json created from the shipped defaults"
 }
 

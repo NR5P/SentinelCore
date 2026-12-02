@@ -344,6 +344,13 @@ somewhere permanent before installing, not in Downloads or a temp folder.$([[ "$
 1. $([[ "$platform" == win-x64 ]] && echo "Right-click install.ps1 and choose 'Run with PowerShell' as Administrator" || echo "Run: sudo ./install.sh")
 2. Open the dashboard at the address the installer prints when it finishes.
 
+Moving from another Sentinel Core server? On the old one, download a full backup first
+(Settings -> Backup -> download full backup). On this one, create the admin account and skip
+the rest of the setup wizard, then Settings -> Backup -> Restore from backup, and tick
+"This is a replacement server" so phones, computers and Apple Home that trusted the old server
+trust this one. Turn the old server off (or its alerts) once this one is running, or every alert
+arrives twice. Details: docs/DEPLOYMENT.md, "Restoring onto a replacement machine".
+
 This bundle needs no separate .NET install - the runtime is built into the SentinelCore and
 SentinelCore.Web binaries. ffmpeg$([[ "$platform" == linux-* ]] && echo ", go2rtc (real-time live view)") and optionally Node.js
 for HomeKit and Ollama for local AI vision are installed separately - the installer offers to do
