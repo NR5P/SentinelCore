@@ -1572,6 +1572,7 @@ This produces, under `core/dist/`:
 ```
 SentinelCore-win-x64.zip      Windows (x64)
 SentinelCore-linux-x64.zip    Linux (x64)
+SentinelCore-linux-arm64.zip  Linux (64-bit ARM: an NVIDIA Jetson Orin)
 SentinelCore-osx-x64.zip      macOS (Intel)
 SentinelCore-osx-arm64.zip    macOS (Apple Silicon)
 ```
@@ -1593,8 +1594,14 @@ Telegram, Discord, Webhook, MQTT, Blue Iris, Cloud Vision) reset to `Enabled: fa
 credentials cleared. Otherwise a release built from a machine with a live, configured install
 would ship that maintainer's own API keys and personal settings to everyone who downloaded it.
 Build with `PLATFORMS="linux-x64 win-x64" ./scripts/publish-release.sh` to build a subset.
-`linux-arm64` still builds if you name it, but it isn't built by default: a Raspberry Pi can't
-realistically run the local vision model.
+`linux-arm64` is built for an NVIDIA Jetson Orin, which runs the local vision model on its GPU.
+A Raspberry Pi is also arm64 and the bundle installs there, but a Pi can't realistically run the
+vision model, so it isn't a recommended machine.
+
+Published GitHub releases carry both Linux zips, `linux-x64` and `linux-arm64`, and
+`publish-update.sh` signs and uploads an overnight update for each (see
+[AUTO_UPDATE.md](AUTO_UPDATE.md)), so a Jetson installed from a release updates itself the same
+way an x64 box does.
 
 Before zipping each bundle, the script **starts the binaries it just published** and fails the
 build if either doesn't answer its health endpoint. Only the bundle matching the build machine's
@@ -1622,8 +1629,8 @@ are never staged.
    permanent**. That folder *is* the install: the services run from it and keep every setting,
    database and recording inside it, so it must not live in Downloads or a temp folder. On Linux:
    ```bash
-   unzip SentinelCore-linux-x64.zip
-   sudo mv linux-x64 /opt/sentinelcore
+   unzip SentinelCore-linux-x64.zip      # SentinelCore-linux-arm64.zip on a Jetson
+   sudo mv linux-x64 /opt/sentinelcore   # linux-arm64 on a Jetson
    cd /opt/sentinelcore
    ```
    The Linux installer stops and asks if it's run from Downloads or `/tmp`.
@@ -1653,7 +1660,7 @@ first install, run over the top of the old one:
 
 ```bash
 # unpack the new release somewhere else, then copy it over the install folder
-cd /tmp && unzip -o ~/Downloads/SentinelCore-linux-x64.zip
+cd /tmp && unzip -o ~/Downloads/SentinelCore-linux-x64.zip    # linux-arm64 on a Jetson, in both lines
 sudo cp -a --remove-destination linux-x64/. /opt/sentinelcore/
 cd /opt/sentinelcore && sudo ./install.sh
 ```

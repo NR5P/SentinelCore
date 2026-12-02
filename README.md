@@ -249,9 +249,11 @@ number per release.
 
 ## Running it
 
-**Install on Linux:** download `SentinelCore-linux-x64.zip` from the
-[latest release](https://github.com/NR5P/SentinelCore/releases/latest) onto an x86-64 PC, mini PC or
-server (a Raspberry Pi isn't enough for the local vision model), then:
+**Install on Linux:** download the zip for your machine from the
+[latest release](https://github.com/NR5P/SentinelCore/releases/latest): `SentinelCore-linux-x64.zip`
+for an x86-64 PC, mini PC or server, or `SentinelCore-linux-arm64.zip` for an NVIDIA Jetson Orin,
+which runs the vision model on its GPU (a Raspberry Pi isn't enough for the local vision model).
+Then, for x64 (swap in `arm64` on a Jetson):
 
 ```bash
 unzip SentinelCore-linux-x64.zip
