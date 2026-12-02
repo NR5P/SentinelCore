@@ -2119,7 +2119,7 @@ public sealed class BasicTests
             new StaticOptionsMonitor<TelegramChatOptions>(new TelegramChatOptions { Enabled = true }),
             new FakeHostEnvironment(Path.GetTempPath()), NullLogger<ChatAnswerService>.Instance);
 
-        await service.AnswerAsync("Did anyone come to the gate today?", CancellationToken.None);
+        await service.AnswerAsync("Did anyone come by?", CancellationToken.None);
 
         var prompt = chatClient.LastSystemPrompt!;
         Assert.Contains("light blue jacket", prompt);
@@ -2127,6 +2127,40 @@ public sealed class BasicTests
         Assert.Contains("Gate Camera 1 time", prompt);
         Assert.Contains("chicken coupe 2 times", prompt);
         Assert.Contains("afternoon 12:00-16:59", prompt);
+    }
+
+    // Asked what the chicken coop camera saw this afternoon, qwen3.5 described the gate camera's red
+    // truck from a whole day of every camera. The log is narrowed in code first.
+    [Theory]
+    [InlineData("What did the chicken coop camera see this afternoon?", "chicken coupe", 12, 17)]
+    [InlineData("What is the last thing the gate camera saw?", "Gate Camera", null, null)]
+    [InlineData("Did anyone come to the gate today?", "Gate Camera", 0, 24)]
+    [InlineData("what happened last night?", null, -7, 5)]
+    [InlineData("anything happen this morning?", null, 5, 12)]
+    [InlineData("What happened?", null, null, null)]
+    public void ChatQuestions_NarrowTheLogToTheCameraAndTimeTheyName(string question, string? camera, int? fromHour, int? toHour)
+    {
+        var now = new DateTimeOffset(2026, 12, 2, 15, 0, 0, TimeSpan.FromHours(-6));
+        var midnight = new DateTimeOffset(now.Date, now.Offset);
+        var focus = ChatAnswerService.FocusFor(question, ["Gate Camera", "chicken coupe", "Front of office", "Side of house"], now);
+
+        Assert.Equal(camera, focus.Camera);
+        Assert.Equal(fromHour is { } f ? midnight.AddHours(f) : null, focus.From);
+        Assert.Equal(toHour is { } t ? midnight.AddHours(t) : null, focus.To);
+        Assert.Equal(camera is null && fromHour is null, focus.Description.Length == 0);
+    }
+
+    [Fact]
+    public void ChatEventLines_SayTodayAndYesterday()
+    {
+        var now = new DateTimeOffset(2026, 12, 2, 15, 0, 0, TimeSpan.FromHours(-6));
+        AlertEventRecord At(DateTimeOffset when) => new(Guid.NewGuid(), "Gate Camera", when, "completed", "person_at_gate", "A person.", true, null, 0.9, null);
+
+        var log = TelegramChatWorker.BuildEventLog([At(now.AddHours(-3)), At(now.AddDays(-1)), At(now.AddDays(-3))], now);
+
+        Assert.Contains("Wednesday 2026-12-02 (today) 12:00", log);
+        Assert.Contains("Tuesday 2026-12-01 (yesterday) 15:00", log);
+        Assert.Contains("Sunday 2026-11-29 15:00", log);
     }
 
     private sealed class FakeEventStore(IReadOnlyList<AlertEventRecord> events) : IEventStore

@@ -496,7 +496,7 @@ public sealed class OllamaModelProvisionerTests
             .Select(i => new AlertEventRecord(Guid.NewGuid(), "Gate Camera", start.AddHours(i), "completed",
                 "vehicle_at_gate", $"Event number {i}. " + new string('x', 200), false, null, null, null))
             .ToList();
-        var oneLine = TelegramChatWorker.BuildEventLog([events[0]]).Length;
+        var oneLine = TelegramChatWorker.BuildEventLog([events[0]]).Length + TelegramChatWorker.RelativeDayAllowance;
 
         var kept = ChatAnswerService.TrimToBudget(events, oneLine * 3 + 10);
 

@@ -46,7 +46,9 @@ public sealed class ChatAnswerService
         var used = 0;
         for (var i = oldestFirst.Count - 1; i >= 0; i--)
         {
-            var length = TelegramChatWorker.BuildEventLog([oldestFirst[i]]).Length;
+            // Measured without the "(today)"/"(yesterday)" label, plus room for it, so the result
+            // never depends on what time it is.
+            var length = TelegramChatWorker.BuildEventLog([oldestFirst[i]]).Length + TelegramChatWorker.RelativeDayAllowance;
             if (used + length > characterBudget && kept.Count > 0) break;
             used += length;
             kept.Add(oldestFirst[i]);
@@ -103,7 +105,7 @@ public sealed class ChatAnswerService
 
         var systemPrompt = LooksLikeHowToQuestion(question)
             ? BuildDocsPrompt(question)
-            : await BuildEventLogPromptAsync(chatOptions, cancellationToken);
+            : await BuildEventLogPromptAsync(question, chatOptions, cancellationToken);
 
         var answer = await _chatClient.AskAsync(systemPrompt, question, cancellationToken);
         return answer.Length > 4000 ? answer[..4000] : answer;
@@ -122,6 +124,56 @@ public sealed class ChatAnswerService
         return WeakHowToPhrases.Any(Has);
     }
 
+    // Which events a question is about, worked out in code before the model sees anything. A 4B
+    // model reading a whole day of every camera mixed them up on the Jetson (2026-12-02): asked what
+    // the chicken coop camera saw this afternoon, it described the gate camera's red truck. Naming
+    // a camera narrows the log to that camera, and naming a part of the day to that window; the
+    // model is told so, so "nothing" is an honest answer rather than a missing one.
+    public sealed record EventFocus(string? Camera, DateTimeOffset? From, DateTimeOffset? To, string Description)
+    {
+        public bool Includes(AlertEventRecord e) =>
+            (Camera is null || string.Equals(e.Camera, Camera, StringComparison.OrdinalIgnoreCase)) &&
+            (From is null || e.OccurredAt >= From) && (To is null || e.OccurredAt < To);
+    }
+
+    public static EventFocus FocusFor(string question, IReadOnlyList<string> cameras, DateTimeOffset now)
+    {
+        var lowered = " " + Regex.Replace(question.ToLowerInvariant(), @"[^a-z0-9' ]+", " ") + " ";
+        bool Has(string phrase) => lowered.Contains(" " + phrase + " ", StringComparison.Ordinal);
+
+        // A camera counts as named when a distinctive word of its name (4+ letters, not "camera")
+        // is in the question; the one sharing the most such words wins, and a tie names none.
+        string? camera = null;
+        var best = 0;
+        var tied = false;
+        foreach (var name in cameras)
+        {
+            var words = Regex.Matches(name.ToLowerInvariant(), "[a-z0-9]{4,}").Select(m => m.Value)
+                .Where(w => w != "camera").Distinct().Count(Has);
+            if (words > best) { best = words; camera = name; tied = false; }
+            else if (words == best && words > 0) tied = true;
+        }
+        if (tied) camera = null;
+
+        var midnight = new DateTimeOffset(now.Date, now.Offset);
+        (DateTimeOffset From, DateTimeOffset To, string Label)? window =
+            Has("last night") ? (midnight.AddDays(-1).AddHours(17), midnight.AddHours(5), "last night (yesterday 17:00 to 05:00 today)")
+            : Has("this morning") ? (midnight.AddHours(5), midnight.AddHours(12), "this morning (05:00-11:59 today)")
+            : Has("this afternoon") ? (midnight.AddHours(12), midnight.AddHours(17), "this afternoon (12:00-16:59 today)")
+            : Has("this evening") || Has("tonight") ? (midnight.AddHours(17), midnight.AddDays(1), "this evening (from 17:00 today)")
+            : Has("yesterday") ? (midnight.AddDays(-1), midnight, "yesterday")
+            : Has("today") ? (midnight, midnight.AddDays(1), "today")
+            : null;
+
+        var parts = new List<string>();
+        if (camera is not null) parts.Add($"from the {camera} camera");
+        if (window is { } w) parts.Add($"from {w.Label}");
+        var description = parts.Count == 0
+            ? ""
+            : $"The event log below has already been narrowed to events {string.Join(" and ", parts)}, because that is what the question asks about. If it is empty, nothing was recorded there.";
+        return new EventFocus(camera, window?.From, window?.To, description);
+    }
+
     // Motion triggers the AI looked at and found nothing in ("No person, vehicle, or animal
     // detected."). On the Jetson they were half of a day's log, crowding out what actually
     // happened; they are summarised as a count per camera instead, so "how many times did the coop
@@ -135,7 +187,7 @@ public sealed class ChatAnswerService
             : "Also, motion set off these cameras but nothing was found in the picture (wind, shadows, light changes): " +
               string.Join(", ", nothingFound.GroupBy(e => e.Camera).Select(g => $"{g.Key} {g.Count()} time{(g.Count() == 1 ? "" : "s")}")) + ".";
 
-    private async Task<string> BuildEventLogPromptAsync(TelegramChatOptions chatOptions, CancellationToken cancellationToken)
+    private async Task<string> BuildEventLogPromptAsync(string question, TelegramChatOptions chatOptions, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.Now;
         var events = await _eventStore.GetEventsAsync(now.AddDays(-chatOptions.LookbackDays), now, cancellationToken);
@@ -143,6 +195,8 @@ public sealed class ChatAnswerService
         var completed = events
             .Where(e => string.Equals(e.Status, "completed", StringComparison.OrdinalIgnoreCase))
             .ToList();
+        var focus = FocusFor(question, completed.Select(e => e.Camera).Distinct().ToList(), now);
+        completed = completed.Where(focus.Includes).ToList();
         var nothingFound = completed.Where(FoundNothing).ToList();
         var recent = completed
             .Where(e => !FoundNothing(e))
@@ -177,8 +231,9 @@ public sealed class ChatAnswerService
             log, not just the first one. Reply concisely and conversationally, no markdown. If the log
             doesn't contain the answer, say so plainly instead of guessing.
 
+            {focus.Description}
             Event log:
-            {TelegramChatWorker.BuildEventLog(recent)}
+            {TelegramChatWorker.BuildEventLog(recent, now)}
             {NothingFoundSummary(nothingFound)}
             """;
     }

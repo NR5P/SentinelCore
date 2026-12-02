@@ -258,23 +258,36 @@ public sealed class TelegramChatWorker : BackgroundService
         !string.IsNullOrWhiteSpace(configuredChatId) &&
         string.Equals(incomingChatId, configuredChatId, StringComparison.Ordinal);
 
-    public static string BuildEventLog(IReadOnlyList<AlertEventRecord> events)
+    public static string BuildEventLog(IReadOnlyList<AlertEventRecord> events, DateTimeOffset? now = null)
     {
         if (events.Count == 0) return "No camera events have been recorded in this period.";
 
         var log = new StringBuilder();
         foreach (var e in events)
         {
+            // "(today)"/"(yesterday)" spelled out rather than left for the model to work out from
+            // the date: on the Jetson (2026-12-02) qwen3.5 called an event from 11:59 that same
+            // day "yesterday" with the matching date right there in the line.
             // Same day-of-week + ISO-date + 24h-time format the chat system prompt uses for
             // "today's date" (see ChatAnswerService) - a small local model comparing "did this
             // happen today" against two differently-formatted dates (e.g. this line's old
             // "7/25/2026 1:43 PM" against a prompt's "Sunday, July 26, 2026") is prone to
             // getting the day wrong; matching formats turns it into a direct string comparison.
+            var day = now is { } today ? RelativeDay(e.OccurredAt, today) : "";
             log.Append(
-                $"{e.OccurredAt:dddd yyyy-MM-dd HH:mm} | {e.Camera} | {e.EventType ?? "unknown"} | notified={(e.NotificationRecommended == true ? "yes" : "no")} | {e.Summary}\n");
+                $"{e.OccurredAt:dddd yyyy-MM-dd}{day} {e.OccurredAt:HH:mm} | {e.Camera} | {e.EventType ?? "unknown"} | notified={(e.NotificationRecommended == true ? "yes" : "no")} | {e.Summary}\n");
         }
 
         return log.ToString();
+    }
+
+    // The longest label RelativeDay adds to a line, for sizing a log before it is written.
+    public const int RelativeDayAllowance = 12;
+
+    private static string RelativeDay(DateTimeOffset at, DateTimeOffset now)
+    {
+        var days = (now.Date - at.ToOffset(now.Offset).Date).Days;
+        return days switch { 0 => " (today)", 1 => " (yesterday)", _ => "" };
     }
 
     private sealed class TelegramUpdatesResponse
