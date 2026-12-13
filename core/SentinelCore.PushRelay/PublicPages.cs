@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using System.Reflection;
 using Markdig;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 
@@ -39,7 +40,13 @@ public static class PublicPages
         // and every one after it - needs no relay restart.
         Directory.CreateDirectory(siteRoot);
         var siteIndex = Path.Combine(siteRoot, "index.html");
-        app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(siteRoot) });
+        // The default type table has no 3D model types, and static files refuse unknown types with a 404: add the two the
+        // cozy-cabin phone app uses for AR (iPhone Quick Look opens .usdz, Android Scene Viewer and model-viewer .glb).
+        var types = new FileExtensionContentTypeProvider();
+        types.Mappings[".usdz"] = "model/vnd.usdz+zip";
+        types.Mappings[".glb"] = "model/gltf-binary";
+        types.Mappings[".gltf"] = "model/gltf+json";
+        app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(siteRoot), ContentTypeProvider = types });
 
         app.MapGet("/", () => File.Exists(siteIndex)
             ? Results.File(siteIndex, MediaTypeNames.Text.Html)
