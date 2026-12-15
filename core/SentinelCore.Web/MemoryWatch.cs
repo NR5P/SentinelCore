@@ -26,9 +26,13 @@ public interface IMemoryReader
 // crashed because there was nothing left for the build.
 //
 // Two separate signals, because they arrive at different times:
-//  - one program using more than ProcessMemoryWarningPercent of the machine. This is the early
-//    one: a leak crosses half of memory hours before the machine as a whole runs out, and the
-//    message can name the culprit.
+//  - one program above ProcessMemoryWarningPercent of the machine AND still growing. This is the
+//    early one: a leak crosses half of memory hours before the machine as a whole runs out, and
+//    the message can name the culprit. Being big is not enough: on an 8 GB Jetson the AI model
+//    (llama-server, pinned in memory on purpose) sits flat at ~5.5 GB, 75% of the board, and
+//    warned twice a day for a week (2026-12) while everything was fine. So the size the program
+//    settles at once over the line is its baseline, and it is named only when it grows a further
+//    GrowthPercent of the machine past that - the media box's leak grew by gigabytes.
 //  - the machine as a whole above MemoryWarningPercent. The late one, for when no single program
 //    is to blame.
 // Each needs ConsecutiveChecks readings in a row (a build or a big transcode is a brief spike, not
@@ -38,6 +42,8 @@ public interface IMemoryReader
 public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> logger, TimeProvider? clock = null, string? statePath = null)
 {
     public const int ConsecutiveChecks = 3;
+    // How far past its settled size, as a share of the machine, a program over the line has to grow.
+    public const int GrowthPercent = 10;
     public static readonly TimeSpan RepeatAfter = TimeSpan.FromHours(12);
     private const int ProgramsListed = 5;
 
@@ -53,6 +59,9 @@ public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> lo
     {
         public string Key { get; } = key;
         public int HighChecks;
+        // Programs only: the smallest size seen since it settled over the line (from the
+        // ConsecutiveChecks-th reading on, so a model still loading is not taken as its size).
+        public long? Baseline;
     }
 
     public async Task CheckAsync(MemoryReading reading, int machinePercent, int programPercent, CancellationToken cancellationToken)
@@ -69,8 +78,8 @@ public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> lo
                     if (percent < programPercent) continue;
                     _programs[program.Name] = signal = new Signal(program.Name);
                 }
-                if (Observe(signal, percent, programPercent))
-                    await SendAsync(signal, ProgramWarning(program, reading), cancellationToken);
+                if (ObserveGrowth(signal, program.Bytes, percent, programPercent, reading.TotalBytes))
+                    await SendAsync(signal, ProgramWarning(program, signal.Baseline!.Value, reading), cancellationToken);
             }
             // A program that has exited or dropped back under has nothing left to count. When it was
             // last warned about lives on in _throttle, so a leak that gets killed and regrows every
@@ -103,6 +112,28 @@ public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> lo
         return _throttle.IsDue(signal.Key);
     }
 
+    // A program over the line: true when it has grown GrowthPercent of the machine past where it
+    // settled, and it is time to tell the owner.
+    private bool ObserveGrowth(Signal signal, long bytes, double percent, int threshold, long totalBytes)
+    {
+        if (percent < threshold)
+        {
+            signal.HighChecks = 0;
+            signal.Baseline = null;
+            return false;
+        }
+
+        signal.HighChecks++;
+        if (signal.HighChecks < ConsecutiveChecks) return false;
+        if (signal.Baseline is not { } baseline || bytes < baseline)
+        {
+            signal.Baseline = bytes;
+            return false;
+        }
+        if ((bytes - baseline) * 100.0 / totalBytes < GrowthPercent) return false;
+        return _throttle.IsDue(signal.Key);
+    }
+
     private async Task SendAsync(Signal signal, (string Subject, string Text) message, CancellationToken cancellationToken)
     {
         logger.LogWarning("Memory warning: {Subject}", message.Subject);
@@ -111,12 +142,12 @@ public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> lo
             logger.LogWarning("Memory warning: no email, Telegram or push is set up to say so");
     }
 
-    public static (string Subject, string Text) ProgramWarning(ProgramMemory program, MemoryReading reading)
+    public static (string Subject, string Text) ProgramWarning(ProgramMemory program, long baselineBytes, MemoryReading reading)
     {
         var percent = program.Bytes * 100.0 / reading.TotalBytes;
-        var subject = $"{program.Name} is using {Gb(program.Bytes)} of memory";
+        var subject = $"{program.Name} has grown to {Gb(program.Bytes)} of memory";
         var text =
-            $"{Describe(program)} is using {Gb(program.Bytes)}, {percent:0}% of the server's {Gb(reading.TotalBytes)}. " +
+            $"{Describe(program)} has grown from {Gb(baselineBytes)} to {Gb(program.Bytes)}, {percent:0}% of the server's {Gb(reading.TotalBytes)}. " +
             "If it keeps growing the server will run out of memory, and Linux will start killing programs - " +
             "the camera AI, recordings, or Sentinel Core itself. " + Advice(program.Name) +
             "\n\n" + TopPrograms(reading);
@@ -139,7 +170,7 @@ public sealed class MemoryWatch(IOwnerNotifier notifier, ILogger<MemoryWatch> lo
     // The one culprit already known by name gets the fix spelled out.
     private static string Advice(string name) =>
         name is "llama-server" or "ollama"
-            ? "This is Ollama, the AI that reads camera snapshots. If it keeps climbing past about 5 GB, llama-server's " +
+            ? "This is Ollama, the AI that reads camera snapshots. A loaded model stays the same size, so if it keeps climbing, llama-server's " +
               "prompt cache is probably still on - see core/systemd/ollama-cache-ram.conf. " +
               "Restarting it frees the memory for now: sudo systemctl restart ollama"
             : "Restarting it usually frees the memory.";
